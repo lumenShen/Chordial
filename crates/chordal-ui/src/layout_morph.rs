@@ -8,6 +8,8 @@
 //! 覆盖层舞台在 First / Last 之间过渡。`immersive_geometry` 等纯函数只用于首次
 //! 测量前的兜底与几何单元测试，不再作为运行时动画终点的真值源。
 
+use crate::responsive::SafeArea;
+
 /// 沉浸层里共享元素几何不同的布局模态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageMode {
@@ -23,6 +25,8 @@ pub enum StageMode {
     CompactLyrics,
     /// 竖屏：播放队列（54px 小封面 + 标题在页头）。
     CompactQueue,
+    /// 竖屏：音频详情面板。目标没有共享封面/文案，覆盖层淡出。
+    CompactPanel,
     /// 宽屏：歌词打开，播放列位于左侧 45% 区域。这是布局 1。
     WideSplit,
 }
@@ -84,6 +88,8 @@ pub struct StageGeometry {
     pub title_weight: f32,
     /// 艺人行字重。两端都是 400，留出通道是为了让 FLIP 的所有样式都同源。
     pub artist_weight: f32,
+    /// 共享元素整体透明度。音频详情等没有静态目标的布局用它淡出。
+    pub opacity: f32,
 }
 
 impl StageGeometry {
@@ -107,6 +113,7 @@ impl StageGeometry {
             line_gap: lerp(self.line_gap, target.line_gap, t),
             title_weight: lerp(self.title_weight, target.title_weight, t),
             artist_weight: lerp(self.artist_weight, target.artist_weight, t),
+            opacity: lerp(self.opacity, target.opacity, t),
         }
     }
 }
@@ -360,6 +367,16 @@ pub fn mini_player_rect(width: f32, height: f32) -> StageRect {
     }
 }
 
+pub fn mini_player_rect_in(width: f32, height: f32, safe_area: SafeArea) -> StageRect {
+    let mut rect = mini_player_rect(
+        (width - safe_area.left - safe_area.right).max(1.0),
+        (height - safe_area.top - safe_area.bottom).max(1.0),
+    );
+    rect.x += safe_area.left;
+    rect.y += safe_area.top;
+    rect
+}
+
 /// 底部悬浮 Dock 的宽度。渲染层和动画层必须调用同一个函数，避免任一端
 /// 改了尺寸后展开/收起动画停在错位的位置。
 pub fn dock_width(viewport_width: f32) -> f32 {
@@ -438,6 +455,7 @@ pub fn dock_geometry(width: f32, height: f32) -> StageGeometry {
         line_gap: DOCK_LINE_GAP,
         title_weight: 600.0,
         artist_weight: 400.0,
+        opacity: 1.0,
     }
 }
 
@@ -464,6 +482,7 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
             line_gap: 2.0,
             title_weight: 500.0,
             artist_weight: 400.0,
+            opacity: 1.0,
         },
         StageMode::PhonePlayer | StageMode::CompactArt | StageMode::CompactLyrics => {
             let cover_size = compact_cover_size(width, height);
@@ -490,6 +509,7 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
                 line_gap: 0.0,
                 title_weight: 500.0,
                 artist_weight: 400.0,
+                opacity: 1.0,
             }
             .with_info_height()
         }
@@ -520,7 +540,14 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
                 line_gap,
                 title_weight: 500.0,
                 artist_weight: 400.0,
+                opacity: 1.0,
             }
+        }
+        StageMode::CompactPanel => {
+            // 音频详情没有静态封面/文案；借用封面态几何作为淡出锚点。
+            let mut geometry = immersive_geometry(StageMode::CompactArt, width, height);
+            geometry.opacity = 0.0;
+            geometry
         }
         StageMode::WideSplit => {
             let cover_size = wide_cover_size(width, height);
@@ -546,10 +573,77 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
                 line_gap: 0.0,
                 title_weight: 500.0,
                 artist_weight: 400.0,
+                opacity: 1.0,
             }
             .with_info_height()
         }
     }
+}
+
+/// 安全区感知的几何入口。桌面端 SafeArea 为零时与原函数完全一致。
+pub fn immersive_geometry_in(
+    mode: StageMode,
+    width: f32,
+    height: f32,
+    safe_area: SafeArea,
+) -> StageGeometry {
+    if safe_area == SafeArea::default() {
+        return immersive_geometry(mode, width, height);
+    }
+    let content_w = (width - safe_area.left - safe_area.right).max(1.0);
+    let content_h = (height - safe_area.top - safe_area.bottom).max(1.0);
+    let mut geometry = immersive_geometry(mode, content_w, content_h);
+    geometry.cover = geometry.cover.translated(safe_area.left, safe_area.top);
+    geometry.info = geometry.info.translated(safe_area.left, safe_area.top);
+    geometry
+}
+
+pub fn compact_cover_size_in(width: f32, height: f32, safe_area: SafeArea) -> f32 {
+    compact_cover_size(
+        (width - safe_area.left - safe_area.right).max(1.0),
+        (height - safe_area.top - safe_area.bottom).max(1.0),
+    )
+}
+
+pub fn wide_cover_size_in(width: f32, height: f32, safe_area: SafeArea) -> f32 {
+    wide_cover_size(
+        (width - safe_area.left - safe_area.right).max(1.0),
+        (height - safe_area.top - safe_area.bottom).max(1.0),
+    )
+}
+
+pub fn wide_cover_top_in(width: f32, height: f32, safe_area: SafeArea) -> f32 {
+    safe_area.top
+        + wide_cover_top(
+            (width - safe_area.left - safe_area.right).max(1.0),
+            (height - safe_area.top - safe_area.bottom).max(1.0),
+        )
+}
+
+pub fn wide_column_x_in(width: f32, height: f32, safe_area: SafeArea) -> f32 {
+    safe_area.left
+        + wide_column_x(
+            (width - safe_area.left - safe_area.right).max(1.0),
+            (height - safe_area.top - safe_area.bottom).max(1.0),
+        )
+}
+
+pub fn stage_bottom_rect_in(
+    width: f32,
+    height: f32,
+    wide: bool,
+    lyric_pad: f32,
+    safe_area: SafeArea,
+) -> StageRect {
+    let mut rect = stage_bottom_rect(
+        (width - safe_area.left - safe_area.right).max(1.0),
+        (height - safe_area.top - safe_area.bottom).max(1.0),
+        wide,
+        lyric_pad,
+    );
+    rect.x += safe_area.left;
+    rect.y += safe_area.top;
+    rect
 }
 
 impl StageGeometry {
@@ -569,6 +663,26 @@ mod tests {
     use super::*;
     use crate::motion::{MotionTuning, StageSpring, ramp};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn safe_area_offsets_shared_geometry_without_changing_desktop_geometry() {
+        let safe = SafeArea {
+            top: 24.0,
+            bottom: 16.0,
+            left: 8.0,
+            right: 12.0,
+        };
+        let base = immersive_geometry(StageMode::CompactArt, 800.0, 1000.0);
+        let inset = immersive_geometry_in(StageMode::CompactArt, 800.0, 1000.0, safe);
+        let expected = immersive_geometry(StageMode::CompactArt, 780.0, 960.0);
+        assert_eq!(inset.cover, expected.cover.translated(safe.left, safe.top));
+        assert_eq!(inset.info, expected.info.translated(safe.left, safe.top));
+        assert!(inset.cover.w <= base.cover.w);
+        assert_eq!(
+            immersive_geometry_in(StageMode::CompactArt, 800.0, 1000.0, SafeArea::default()),
+            base
+        );
+    }
 
     #[test]
     fn geometry_endpoints_match_modes() {

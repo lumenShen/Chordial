@@ -72,6 +72,24 @@ pub struct TextSystem {
 
 impl TextSystem {
     pub(crate) fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
+        let mut fallback_font_stack = smallvec![
+            // TODO: Remove this when Linux have implemented setting fallbacks.
+            font(".ZedMono"),
+            font(".ZedSans"),
+            font("Helvetica"),
+            font("Segoe UI"),     // Windows
+            font("Ubuntu"),       // Gnome (Ubuntu)
+            font("Adwaita Sans"), // Gnome 47
+            font("Cantarell"),    // Gnome
+            font("Noto Sans"),    // KDE
+            font("DejaVu Sans"),
+            font("Arial"), // macOS, Windows
+        ];
+        // Android 系统只有 Roboto / Noto CJK；应用里显式写死的桌面字体会走
+        // 这个回退栈，没有 Roboto 时 resolve_font 会直接 panic。
+        #[cfg(target_os = "android")]
+        fallback_font_stack.insert(0, font("Roboto"));
+
         TextSystem {
             platform_text_system,
             font_metrics: RwLock::default(),
@@ -79,19 +97,7 @@ impl TextSystem {
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
             font_runs_pool: Mutex::default(),
-            fallback_font_stack: smallvec![
-                // TODO: Remove this when Linux have implemented setting fallbacks.
-                font(".ZedMono"),
-                font(".ZedSans"),
-                font("Helvetica"),
-                font("Segoe UI"),     // Windows
-                font("Ubuntu"),       // Gnome (Ubuntu)
-                font("Adwaita Sans"), // Gnome 47
-                font("Cantarell"),    // Gnome
-                font("Noto Sans"),    // KDE
-                font("DejaVu Sans"),
-                font("Arial"), // macOS, Windows
-            ],
+            fallback_font_stack,
         }
     }
 

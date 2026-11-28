@@ -10,7 +10,7 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 
-use crate::platform::blade::{BladeContext, BladeRenderer, BladeSurfaceConfig};
+use crate::platform::blade::{BladeAtlas, BladeContext, BladeRenderer, BladeSurfaceConfig};
 use crate::{
     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformAtlas, PlatformInput,
@@ -32,6 +32,8 @@ pub(crate) struct AndroidWindowInner {
 struct AndroidWindowState {
     native_window: Option<NonNull<c_void>>,
     renderer: Option<BladeRenderer>,
+    /// 窗口级 atlas：Surface 重建时 renderer 换新，但 atlas 必须保留。
+    atlas: Option<Arc<BladeAtlas>>,
     bounds: Bounds<crate::Pixels>,
     scale: f32,
     appearance: WindowAppearance,
@@ -80,7 +82,10 @@ impl AndroidWindow {
             Point::default(),
             size(px(width / scale), px(height / scale)),
         );
-        let renderer = BladeRenderer::new(
+        // atlas 属于窗口（不是 renderer）：Surface 重建时文本系统仍持有旧
+        // tile id，必须复用同一个 atlas。
+        let atlas = gpu.create_atlas();
+        let renderer = BladeRenderer::new_with_atlas(
             gpu.as_ref(),
             &AndroidRawWindow {
                 window: native_window,
@@ -94,6 +99,7 @@ impl AndroidWindow {
                 },
                 transparent: false,
             },
+            atlas.clone(),
         )
         .context("failed to create Android Blade renderer")?;
 
@@ -103,6 +109,7 @@ impl AndroidWindow {
             state: RefCell::new(AndroidWindowState {
                 native_window: Some(native_window),
                 renderer: Some(renderer),
+                atlas: Some(atlas),
                 bounds,
                 scale,
                 appearance,
@@ -132,6 +139,15 @@ impl Drop for AndroidWindow {
     }
 }
 
+impl Drop for AndroidWindowInner {
+    fn drop(&mut self) {
+        // 窗口真正销毁时才回收 atlas；Surface 重建期间它必须继续存活。
+        if let Some(atlas) = self.state.borrow_mut().atlas.take() {
+            atlas.destroy();
+        }
+    }
+}
+
 impl AndroidWindowInner {
     fn dispatch_input(&self, input: PlatformInput) {
         if let Some(callback) = self.callbacks.borrow_mut().input.as_mut() {
@@ -154,6 +170,11 @@ impl AndroidWindowInner {
     }
 
     pub(crate) fn on_frame(&self) {
+        // Surface 已销毁（后台/旋转过渡）时不要驱动绘制：atlas/renderer 均已
+        // 释放，继续画会访问空资源。
+        if self.state.borrow().renderer.is_none() {
+            return;
+        }
         // on_frame 发生在两次 draw 之间：此时 input_handler 是否为空就是
         // 上一帧的焦点状态（draw 内部的 take/set 不会持续到这里）。
         let ime_action = {
@@ -177,6 +198,22 @@ impl AndroidWindowInner {
         }
     }
 
+    /// 系统栏安全区变化（旋转、手势导航切换、状态栏显隐）。
+    ///
+    /// 尺寸没变，但布局内边距要跟着变，所以强制重绘一帧；应用侧在
+    /// `render` 里读取最新安全区。
+    pub(crate) fn on_safe_area_changed(&self) {
+        if self.state.borrow().renderer.is_none() {
+            return;
+        }
+        if let Some(callback) = self.callbacks.borrow_mut().request_frame.as_mut() {
+            callback(RequestFrameOptions {
+                require_presentation: true,
+                force_render: true,
+            });
+        }
+    }
+
     pub(crate) fn on_surface_created(&self) {
         let mut state = self.state.borrow_mut();
         if state.renderer.is_some() {
@@ -187,7 +224,12 @@ impl AndroidWindowInner {
         };
         unsafe { acquire_native_window(native_window) };
         let (width, height, scale) = self.bridge.surface_size();
-        let renderer = match BladeRenderer::new(
+        // 复用窗口级 atlas：文本系统缓存里的 tile id 仍指向它。
+        let atlas = state
+            .atlas
+            .clone()
+            .unwrap_or_else(|| self.gpu.create_atlas());
+        let renderer = match BladeRenderer::new_with_atlas(
             self.gpu.as_ref(),
             &AndroidRawWindow {
                 window: native_window,
@@ -201,6 +243,7 @@ impl AndroidWindowInner {
                 },
                 transparent: false,
             },
+            atlas.clone(),
         ) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -209,6 +252,7 @@ impl AndroidWindowInner {
                 return;
             }
         };
+        state.atlas = Some(atlas);
         state.native_window = Some(native_window);
         state.renderer = Some(renderer);
         state.scale = scale;
@@ -310,6 +354,7 @@ impl AndroidWindowInner {
                     modifiers,
                     click_count: 1,
                 }));
+                self.clear_touch_hover();
             }
             3 => {
                 self.state.borrow_mut().touch_down = false;
@@ -319,9 +364,26 @@ impl AndroidWindowInner {
                     modifiers,
                     click_count: 1,
                 }));
+                self.clear_touch_hover();
             }
             _ => {}
         }
+    }
+
+    /// 触摸抬起后把「鼠标」移出窗口。
+    ///
+    /// gpui 的 hover 是按鼠标位置算的；触屏没有 hover 概念，手指离开后
+    /// 指针仍停在按钮上，会让按钮一直保持悬停底色（视觉上像被选中）。
+    /// 这里补发一次窗口外的 MouseMove，把悬停态清掉。
+    fn clear_touch_hover(&self) {
+        let outside = point(px(-1.0), px(-1.0));
+        let modifiers = self.state.borrow().modifiers;
+        self.state.borrow_mut().mouse_position = outside;
+        self.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position: outside,
+            pressed_button: None,
+            modifiers,
+        }));
     }
 
     pub(crate) fn on_key(&self, key_code: i32, action: i32, meta_state: i32) {

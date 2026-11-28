@@ -3,7 +3,6 @@
 //! 从 app.rs 拆分而来；仅做代码搬移，行为不变。
 
 use super::*;
-use chordal_core::FrequencyRange;
 
 impl ChordialApp {
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -171,23 +170,23 @@ impl ChordialApp {
             SettingsAction::SetMotionPreset(preset) => self.commit_motion_tuning(
                 MotionTuning::new(
                     preset,
-                    self.motion_tuning.duration,
-                    self.motion_tuning.overshoot,
+                    current_tuning(cx).duration,
+                    current_tuning(cx).overshoot,
                 ),
                 cx,
             ),
             SettingsAction::SetMotionDuration(value) => self.commit_motion_tuning(
                 MotionTuning::new(
-                    self.motion_tuning.preset,
+                    current_tuning(cx).preset,
                     value,
-                    self.motion_tuning.overshoot,
+                    current_tuning(cx).overshoot,
                 ),
                 cx,
             ),
             SettingsAction::SetMotionOvershoot(value) => self.commit_motion_tuning(
                 MotionTuning::new(
-                    self.motion_tuning.preset,
-                    self.motion_tuning.duration,
+                    current_tuning(cx).preset,
+                    current_tuning(cx).duration,
                     value,
                 ),
                 cx,
@@ -266,7 +265,7 @@ impl ChordialApp {
         }
     }
 
-    /// 动画手感：同步进程级全局、宿主快照与配置三处；改动只影响新动画。
+    /// 动画手感：同步进程级全局与配置；改动只影响新动画。
     pub(super) fn commit_motion_tuning(&mut self, tuning: MotionTuning, cx: &mut Context<Self>) {
         // 动作可能来自输入框之外的调用方，这里再夹一次范围。
         let tuning = MotionTuning::new(
@@ -275,7 +274,6 @@ impl ChordialApp {
             crate::config::clamp_animation_overshoot_multiplier(tuning.overshoot),
         );
         cx.global_mut::<Globals>().motion_tuning = tuning;
-        self.motion_tuning = tuning;
         let mut cfg = self.config.clone();
         cfg.motion_preset = tuning.preset;
         cfg.animation_duration_multiplier = tuning.duration;
@@ -402,44 +400,6 @@ impl ChordialApp {
         self.set_source_preference(self.source_preference.next(), cx);
     }
 
-    /// 设置面板提交：解析指定频段的「下限 / 上限」并应用。
-    pub(super) fn apply_audio_band(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(kind) = AudioBandKind::ALL.get(index).copied() else {
-            return;
-        };
-        let low_text = self.settings_audio_low_inputs[index]
-            .read(cx)
-            .content()
-            .to_string();
-        let high_text = self.settings_audio_high_inputs[index]
-            .read(cx)
-            .content()
-            .to_string();
-        let invalid =
-            || "频段无效：需满足 20 ≤ 下限 < 上限 ≤ 22050 Hz（支持 4k / 10khz）".to_string();
-        let (Some(low), Some(high)) = (parse_hz_input(&low_text), parse_hz_input(&high_text))
-        else {
-            self.status_message = Some(invalid());
-            cx.notify();
-            return;
-        };
-        let in_range = |v: f32| (20.0..=22_050.0).contains(&v);
-        if !in_range(low) || !in_range(high) || high <= low {
-            self.status_message = Some(invalid());
-            cx.notify();
-            return;
-        }
-        let mut ranges = self.audio_band_ranges;
-        ranges.set(
-            kind,
-            FrequencyRange {
-                low_hz: low,
-                high_hz: high,
-            },
-        );
-        self.commit_audio_band_ranges(ranges, cx);
-    }
-
     pub(super) fn commit_audio_band_ranges(
         &mut self,
         ranges: AudioBandRanges,
@@ -454,36 +414,8 @@ impl ChordialApp {
         cfg.beat_band_low_hz = kick.low_hz;
         cfg.beat_band_high_hz = kick.high_hz;
         self.commit_config(&cfg);
-        self.sync_audio_band_inputs(cx);
         self.info_message = Some("五路监听频段已更新".into());
         cx.notify();
-    }
-
-    pub(super) fn apply_audio_band_controls(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(kind) = AudioBandKind::ALL.get(index).copied() else {
-            return;
-        };
-        let text = self.settings_audio_control_inputs[index]
-            .read(cx)
-            .content()
-            .to_string();
-        let controls = match chordal_core::parse_control_point_set(&text) {
-            Ok(controls) => controls,
-            Err(chordal_core::ControlPointParseError::InvalidNumber) => {
-                self.status_message = Some("控制点编号需用逗号分隔，如 7,8,12,13".into());
-                cx.notify();
-                return;
-            }
-            Err(chordal_core::ControlPointParseError::BoundaryOrOutOfRange(_)) => {
-                self.status_message =
-                    Some("仅可分配内部点 7,8,9,12,13,14,17,18,19；边界点保持固定".into());
-                cx.notify();
-                return;
-            }
-        };
-        let mut mapping = self.audio_band_controls;
-        mapping.set(kind, controls);
-        self.commit_audio_band_controls(mapping, cx);
     }
 
     pub(super) fn commit_audio_band_controls(
@@ -498,24 +430,8 @@ impl ChordialApp {
         let mut cfg = self.config.clone();
         cfg.audio_band_controls = controls;
         self.commit_config(&cfg);
-        self.sync_audio_band_inputs(cx);
         self.info_message = Some("频段控制点映射已更新".into());
         cx.notify();
-    }
-
-    fn sync_audio_band_inputs(&self, cx: &mut Context<Self>) {
-        for (index, kind) in AudioBandKind::ALL.into_iter().enumerate() {
-            let range = self.audio_band_ranges.get(kind);
-            self.settings_audio_low_inputs[index].update(cx, |state, cx| {
-                state.set_content(format!("{:.0}", range.low_hz), cx);
-            });
-            self.settings_audio_high_inputs[index].update(cx, |state, cx| {
-                state.set_content(format!("{:.0}", range.high_hz), cx);
-            });
-            self.settings_audio_control_inputs[index].update(cx, |state, cx| {
-                state.set_content(self.audio_band_controls.get(kind).display(), cx);
-            });
-        }
     }
 
     /// 应用全部音频反应背景的视觉倍率（0..=1.5），立即更新渲染器并持久化。
@@ -560,7 +476,7 @@ impl ChordialApp {
         let theme = Theme::get(cx).clone();
         // 手机播放页把歌词视图当背景，使用沉浸样式；其余按当前是否沉浸选择。
         let style = match self.phone_backdrop {
-            PhoneBackdrop::Player => {
+            PhoneBackdrop::Player | PhoneBackdrop::Split => {
                 immersive_lyric_style(self.viewport_width, self.viewport_height, value)
             }
             PhoneBackdrop::Off if self.immersive => {

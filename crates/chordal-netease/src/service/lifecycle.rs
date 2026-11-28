@@ -58,24 +58,42 @@ impl NeteaseService {
             }
         }
 
-        self.set_state(ServiceState::Installing);
-        let notified = self.notify.notified();
-        let this = self.clone();
-        tokio::spawn(async move {
-            let result = this.prepare_and_start().await;
-            if let Err(e) = &result {
-                tracing::error!(target: "chordial::netease", error = %e, "api-enhanced prepare failed");
-                // 卸载/停止可能已经发生，不要把状态改回 Failed 之外的运行态。
-                if matches!(this.state_snapshot(), ServiceState::Installing) {
-                    this.set_state(ServiceState::Failed(e.to_string()));
+        // Android 没有 api-enhanced 的 Node 预编译包，托管安装必然失败。
+        // 这里直接报错但**不进入 Failed**：服务地址可能只是暂时不可达，
+        // 后续请求应重新探测外部服务，而不是被永久钉死在失败态。
+        #[cfg(target_os = "android")]
+        {
+            drop(guard);
+            return Err(CoreError::source_err(
+                "netease",
+                format!(
+                    "无法连接网易云服务 {}（Android 不支持本地托管，请把服务地址配置为可访问的远程服务）",
+                    self.external_base_url
+                ),
+            ));
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            self.set_state(ServiceState::Installing);
+            let notified = self.notify.notified();
+            let this = self.clone();
+            tokio::spawn(async move {
+                let result = this.prepare_and_start().await;
+                if let Err(e) = &result {
+                    tracing::error!(target: "chordial::netease", error = %e, "api-enhanced prepare failed");
+                    // 卸载/停止可能已经发生，不要把状态改回 Failed 之外的运行态。
+                    if matches!(this.state_snapshot(), ServiceState::Installing) {
+                        this.set_state(ServiceState::Failed(e.to_string()));
+                    }
                 }
-            }
-            // 成功时 prepare_and_start 已经写入 Ready/child。
-            this.notify.notify_waiters();
-        });
-        drop(guard);
-        notified.await;
-        self.wait_result().await
+                // 成功时 prepare_and_start 已经写入 Ready/child。
+                this.notify.notify_waiters();
+            });
+            drop(guard);
+            notified.await;
+            self.wait_result().await
+        }
     }
 
     /// 源卸载时调用；`keep_warm` 为 true 时保留进程。

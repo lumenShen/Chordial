@@ -465,24 +465,6 @@ fn place_bubble(
     }
 }
 
-/// 仅作展示的气泡：长按后不会丢弃触发元素自己的点击。
-#[allow(dead_code)] // 组件 API；当前所有接入点都需要点击转发。
-pub fn bubble(
-    style: BubbleStyle,
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    trigger: impl IntoElement,
-) -> AnyElement {
-    Component::new(Bubble {
-        style,
-        id: id.into(),
-        label: label.into(),
-        trigger: Some(trigger.into_any_element()),
-        on_click: None,
-    })
-    .into_any_element()
-}
-
 /// 带点击转发的气泡：长按查看功能后抬手，不会误触按钮。
 pub fn bubble_button<F>(
     style: BubbleStyle,

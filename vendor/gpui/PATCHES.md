@@ -242,3 +242,22 @@ Blade/Metal shader 同步修改但未在本机运行。
 - `src/platform/android/window.rs`：`on_touch` 把 MotionEvent 的物理像素除以
   `state.scale` 再交给 gpui。gpui 的窗口坐标是逻辑像素，不换算时所有点击都会
   落在窗口外，UI 看得到但点不动。
+
+## Android 窗口生命周期补丁
+
+- **软键盘**：`window.rs` 在 `on_frame` 里按 `input_handler.is_some()` 采样输入
+  焦点，焦点出现/消失时通过 `AndroidBridge::set_ime_visible` 调用 Java
+  `setImeVisible`；`update_ime_position` 作为额外的立即显示信号。
+- **atlas 跨 Surface 复用**：Android 在后台/前台切换时会销毁再重建
+  `BladeRenderer`，但 gpui 文本系统缓存仍持有旧 atlas 的 tile id。现在
+  `BladeRenderer::new_with_atlas` 接受窗口级 atlas，`destroy()` 只有在
+  `owns_atlas` 时才释放；窗口 Drop 时才真正销毁 atlas。
+  修复的崩溃：后台切回时 `blade_atlas.rs:78` 索引空 storage +
+  `RefCell already borrowed` 双重 panic（SIGABRT）。
+- **Surface 已销毁时不驱动绘制**：`on_frame` 在 `renderer.is_none()` 时直接返回。
+
+- `src/text_system.rs`：Android 的默认回退字体栈插入 `Roboto`。应用里显式
+  指定的桌面字体（如歌词页曾经写死的 “Segoe UI”）在移动端没有同名字体，
+  没有 Roboto 兜底时 `resolve_font` 会 panic。
+- `src/platform/android/window.rs` 的 atlas 复用同时修复了后台/前台切换的
+  SIGABRT（`blade_atlas.rs:78` 空 storage 越界）。

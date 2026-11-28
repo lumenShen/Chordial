@@ -248,6 +248,20 @@ impl WindowsWindowInner {
         };
         self.executor
             .spawn(async move {
+                // 从最大化进入全屏时，窗口在 SetWindowPos 后不一定会收到 WM_SIZE；
+                // 同时保存下来的“还原矩形”会是最大化后的尺寸。先同步还原窗口，
+                // 让全屏变成一次普通 resize，且退出全屏能回到真正的工作尺寸。
+                let entering = this.state.borrow().fullscreen.is_none();
+                if entering && this.state.borrow().is_maximized() {
+                    unsafe {
+                        SendMessageW(
+                            this.hwnd,
+                            WM_SYSCOMMAND,
+                            Some(WPARAM(SC_RESTORE as usize)),
+                            None,
+                        );
+                    }
+                }
                 let mut lock = this.state.borrow_mut();
                 let StyleAndBounds {
                     style,
@@ -301,6 +315,23 @@ impl WindowsWindowInner {
                     )
                 }
                 .log_err();
+
+                // 某些状态下（最大化、仅样式变化等）SetWindowPos 不会派发 WM_SIZE。
+                // 不补发的话 renderer 仍是旧 drawable 尺寸，app 的 viewport 也停在
+                // 旧逻辑尺寸：窗口新增区域保持透明，共享舞台/封面会按旧坐标重叠。
+                let mut client = RECT::default();
+                if unsafe { GetClientRect(this.hwnd, &mut client) }.is_ok() {
+                    let width = (client.right - client.left).max(1) as isize;
+                    let height = (client.bottom - client.top).max(1) as isize;
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(this.hwnd),
+                            WM_SIZE,
+                            WPARAM(SIZE_RESTORED as usize),
+                            LPARAM(((height & 0xFFFF) << 16) | (width & 0xFFFF)),
+                        );
+                    }
+                }
             })
             .detach();
     }

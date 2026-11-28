@@ -5,7 +5,7 @@
 //! - 订阅歌单是远端歌单的本地镜像，打开时先渲染本地，后台再刷新；
 //! - 所有去重使用 `Track::identity_key()`（歌名 + 分列艺人 + 专辑 + 曲序）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,10 +43,6 @@ impl PlaylistStore {
         Self::load_with_writer(path, writer)
     }
 
-    pub fn load_from(path: impl Into<PathBuf>) -> Self {
-        Self::load_with_writer(path.into(), None)
-    }
-
     fn load_with_writer(path: PathBuf, writer: Option<Arc<JsonWriter>>) -> Self {
         let mut playlists: Arc<Vec<SavedPlaylist>> = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<PlaylistFile>(&bytes) {
@@ -80,10 +76,6 @@ impl PlaylistStore {
             revision: 0,
             writer,
         }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn playlists(&self) -> &[SavedPlaylist] {
@@ -244,17 +236,6 @@ impl PlaylistStore {
         changed
     }
 
-    /// 订阅是否需要后台刷新（默认 5 分钟；打开时总是先显示本地）。
-    pub fn subscription_is_stale(&self, id: &PlaylistId, max_age_ms: u64) -> bool {
-        let Some(playlist) = self.get(id) else {
-            return false;
-        };
-        let PlaylistKind::Subscribed { last_synced_ms, .. } = &playlist.kind else {
-            return false;
-        };
-        now_ms().saturating_sub(*last_synced_ms) > max_age_ms
-    }
-
     pub fn rename(&mut self, id: &PlaylistId, title: impl Into<String>) -> bool {
         let title = title.into().trim().to_string();
         if title.is_empty() {
@@ -409,7 +390,7 @@ mod tests {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_file(&path);
-        PlaylistStore::load_from(path)
+        PlaylistStore::load_with_writer(path, None)
     }
 
     #[test]
@@ -417,8 +398,8 @@ mod tests {
         let mut store = temp_store();
         let id = store.create_local("通勤", vec![track("netease", "1", "A", "X")]);
         assert_eq!(store.get(&id).unwrap().count(), 1);
-        let path = store.path().to_path_buf();
-        let reloaded = PlaylistStore::load_from(&path);
+        let path = store.path.clone();
+        let reloaded = PlaylistStore::load_with_writer(path.clone(), None);
         assert_eq!(reloaded.get(&id).unwrap().title, "通勤");
         let _ = std::fs::remove_file(path);
     }
@@ -437,7 +418,7 @@ mod tests {
         assert_eq!(store.revision(), 3);
         assert!(!store.delete(&id));
         assert_eq!(store.revision(), 3);
-        let _ = std::fs::remove_file(store.path().to_path_buf());
+        let _ = std::fs::remove_file(&store.path);
     }
 
     #[test]
@@ -464,7 +445,7 @@ mod tests {
                 .count(),
             1
         );
-        let _ = std::fs::remove_file(store.path().to_path_buf());
+        let _ = std::fs::remove_file(&store.path);
     }
 
     #[test]
@@ -487,6 +468,6 @@ mod tests {
             .map(|e| e.track.id.source.as_str())
             .collect();
         assert_eq!(sources, vec!["local", "netease"]);
-        let _ = std::fs::remove_file(store.path().to_path_buf());
+        let _ = std::fs::remove_file(&store.path);
     }
 }

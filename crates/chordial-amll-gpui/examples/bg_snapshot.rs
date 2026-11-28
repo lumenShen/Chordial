@@ -1,5 +1,3 @@
-#![allow(clippy::chunks_exact_to_as_chunks)]
-
 //! 离屏渲染一张 AMLL Mesh Gradient 背景，便于无 GPU/无窗口环境检查视觉效果。
 //!
 //! usage: cargo run -p chordial-amll-gpui --example bg_snapshot -- /tmp/amll-bg.png

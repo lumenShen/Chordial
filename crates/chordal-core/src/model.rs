@@ -132,7 +132,7 @@ impl AudioQuality {
         {
             out.push(' ');
             out.push_str(&kbps.to_string());
-            out.push_str("k");
+            out.push('k');
         }
         out
     }
@@ -853,18 +853,13 @@ impl AccountState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LoginMethod {
     /// 扫码登录（推荐，不接触密码）。
+    #[default]
     Qr,
     /// 手机号 + 短信验证码。
     CellphoneCaptcha { phone: String, captcha: String },
-}
-
-impl Default for LoginMethod {
-    fn default() -> Self {
-        Self::Qr
-    }
 }
 
 /// 一次登录动作的挑战（二维码 key / 图片 / 过期时间）。

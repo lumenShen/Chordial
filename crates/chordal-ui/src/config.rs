@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use chordal_core::{AudioBandKind, AudioBandRanges, AudioControlMapping, FrequencyRange};
 use chordal_local::LocalSourceConfig;
-use chordal_netease::{NeteaseConfig, SongQualityLevel};
+use chordal_netease::NeteaseConfig;
 
 use crate::eq::{EqRecipe, SavedEqPreset};
 use crate::theme::Appearance;
@@ -431,11 +431,10 @@ impl AppConfig {
             .iter()
             .find(|s| s.is_local())
             .and_then(|s| s.local.as_ref())
+            && self.local_roots != local.roots
         {
-            if self.local_roots != local.roots {
-                self.local_roots = local.roots.clone();
-                changed = true;
-            }
+            self.local_roots = local.roots.clone();
+            changed = true;
         }
         if let Some(netease) = self
             .sources
@@ -448,19 +447,6 @@ impl AppConfig {
             changed = true;
         }
         changed
-    }
-
-    pub fn source(&self, id: &str) -> Option<&SourceInstanceConfig> {
-        self.sources.iter().find(|s| s.id == id)
-    }
-
-    pub fn source_mut(&mut self, id: &str) -> Option<&mut SourceInstanceConfig> {
-        self.sources.iter_mut().find(|s| s.id == id)
-    }
-
-    /// 管理页新增实例时用的唯一 ID。
-    pub fn new_source_id(&self, source_type: &str) -> String {
-        next_source_id(source_type, self.sources.iter().map(|s| s.id.as_str()))
     }
 }
 
@@ -628,12 +614,6 @@ pub fn save(cfg: &AppConfig) {
     }
 }
 
-// 保持 level 枚举在配置里的字符串稳定性（serde 默认支持）。
-#[allow(dead_code)]
-fn _level_roundtrip() {
-    let _ = serde_json::to_string(&SongQualityLevel::default());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,8 +660,10 @@ mod tests {
 
     #[test]
     fn perf_overlay_roundtrips() {
-        let mut cfg = AppConfig::default();
-        cfg.perf_overlay = true;
+        let cfg = AppConfig {
+            perf_overlay: true,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(parsed.perf_overlay);
@@ -689,8 +671,10 @@ mod tests {
 
     #[test]
     fn smooth_scroll_roundtrips() {
-        let mut cfg = AppConfig::default();
-        cfg.smooth_scroll = true;
+        let cfg = AppConfig {
+            smooth_scroll: true,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(parsed.smooth_scroll);
@@ -698,20 +682,22 @@ mod tests {
 
     #[test]
     fn eq_recipe_roundtrips_and_legacy_config_defaults_none() {
-        let mut cfg = AppConfig::default();
-        cfg.eq_recipe = Some(crate::eq::EqRecipe {
-            profile: Some(crate::eq::EqProfile {
-                name: "Test Profile".into(),
-                source: "AutoEQ".into(),
-                settings: chordal_player::EqSettings::with_bands([chordal_player::EqBand::new(
-                    1_000.0, -1.0, 1.0,
-                )]),
+        let cfg = AppConfig {
+            eq_recipe: Some(crate::eq::EqRecipe {
+                profile: Some(crate::eq::EqProfile {
+                    name: "Test Profile".into(),
+                    source: "AutoEQ".into(),
+                    settings: chordal_player::EqSettings::with_bands([
+                        chordal_player::EqBand::new(1_000.0, -1.0, 1.0),
+                    ]),
+                }),
+                blocks: vec![crate::eq::PresetBlock::new("air_detail")],
+                custom: vec![chordal_player::EqBand::new(120.0, 2.0, 1.0)],
+                input_gain_db: -2.0,
+                output_gain_db: 0.0,
             }),
-            blocks: vec![crate::eq::PresetBlock::new("air_detail")],
-            custom: vec![chordal_player::EqBand::new(120.0, 2.0, 1.0)],
-            input_gain_db: -2.0,
-            output_gain_db: 0.0,
-        });
+            ..Default::default()
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         let recipe = parsed.eq_recipe.expect("recipe must round-trip");
@@ -774,8 +760,10 @@ mod tests {
 
     #[test]
     fn source_debug_output_redacts_session_values() {
-        let mut netease = NeteaseConfig::default();
-        netease.cookie = Some("secret-cookie".into());
+        let netease = NeteaseConfig {
+            cookie: Some("secret-cookie".into()),
+            ..Default::default()
+        };
         let mut source = SourceInstanceConfig::netease("netease", "网易云音乐", netease);
         source.settings.insert(
             "token".into(),
@@ -879,7 +867,10 @@ mod tests {
             .iter()
             .find(|source| source.is_netease())
             .unwrap();
-        assert_eq!(source.session_cookie().as_deref(), Some("legacy-cookie"));
+        assert_eq!(
+            source.session.get("cookie"),
+            Some(&serde_json::Value::String("legacy-cookie".into()))
+        );
         assert!(!cfg.normalize_sources());
     }
 
@@ -890,7 +881,10 @@ mod tests {
         assert_eq!(next_source_id("local", ["local", "local-2"]), "local-3");
 
         let mut cfg = AppConfig::default();
-        let id = cfg.new_source_id(SOURCE_TYPE_LOCAL);
+        let id = next_source_id(
+            SOURCE_TYPE_LOCAL,
+            cfg.sources.iter().map(|source| source.id.as_str()),
+        );
         cfg.sources
             .push(SourceInstanceConfig::local(id, "本地音乐 2", vec![]));
         let json = serde_json::to_string(&cfg).unwrap();
@@ -951,10 +945,12 @@ mod tests {
 
     #[test]
     fn motion_settings_roundtrip() {
-        let mut cfg = AppConfig::default();
-        cfg.motion_preset = crate::motion::MotionPreset::Bouncy;
-        cfg.animation_duration_multiplier = 1.5;
-        cfg.animation_overshoot_multiplier = 1.75;
+        let cfg = AppConfig {
+            motion_preset: crate::motion::MotionPreset::Bouncy,
+            animation_duration_multiplier: 1.5,
+            animation_overshoot_multiplier: 1.75,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&cfg).unwrap();
         // 预设以小写字符串落盘，不依赖枚举顺序。
         assert!(json.contains("\"motion_preset\":\"bouncy\""));

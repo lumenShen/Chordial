@@ -125,6 +125,8 @@ pub(super) enum PhonePage {
 pub(super) enum PhoneBackdrop {
     Off,
     Player,
+    /// 平板横屏分栏播放页：歌词文字画在右侧面板上，背景由页面自己画。
+    Split,
 }
 
 /// 曲目行右键 / 「⋮」菜单。坐标是窗口坐标，渲染时再夹到视口内。
@@ -435,8 +437,8 @@ pub(super) fn estimate_lyrics_bytes(
     preview: &[PreviewLyric],
 ) -> usize {
     use std::mem::size_of;
-    let mut bytes = lines.len() * size_of::<chordial_amll_gpui::LyricLine>();
-    bytes += preview.len() * size_of::<PreviewLyric>();
+    let mut bytes = std::mem::size_of_val(lines);
+    bytes += std::mem::size_of_val(preview);
     for line in lines {
         bytes += line.translated_lyric.capacity() + line.roman_lyric.capacity();
         bytes += line.words.len() * size_of::<chordial_amll_gpui::LyricWord>();
@@ -453,7 +455,7 @@ pub(super) fn estimate_lyrics_bytes(
 /// 估算本地音乐库的曲目模型常驻字节（结构体 + 主要字符串/索引）。
 pub(super) fn estimate_library_bytes(tracks: &[Track]) -> usize {
     use std::mem::size_of;
-    let mut bytes = tracks.len() * size_of::<Track>();
+    let mut bytes = std::mem::size_of_val(tracks);
     for track in tracks {
         bytes += track.id.id.capacity()
             + track.id.source.0.capacity()
@@ -482,7 +484,6 @@ pub(super) fn estimate_library_bytes(tracks: &[Track]) -> usize {
 /// 歌单页的一行：预计算文本 + 可播放性。
 pub(super) struct PlaylistRowView {
     pub(super) track: Track,
-    pub(super) identity_key: String,
     pub(super) title: SharedString,
     pub(super) artist: SharedString,
     pub(super) source_label: SharedString,
@@ -540,17 +541,6 @@ pub(super) enum SourceFeedKind {
     Fm,
     Recommended,
     Radar,
-}
-
-impl SourceFeedKind {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Daily => "今日推荐",
-            Self::Fm => "私人 FM",
-            Self::Recommended => "每日推荐歌单",
-            Self::Radar => "私人雷达",
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -770,30 +760,6 @@ impl NowPlayingText {
             album: SharedString::from(album.to_string()),
             source_label: SharedString::from(source_label.to_string()),
             quality: SharedString::from(quality.to_string()),
-        }
-    }
-}
-
-/// 侧栏「我的歌单」行的预计算文本/ID。
-pub(super) struct PlaylistRowText {
-    pub(super) id: CollectionId,
-    pub(super) element_id: SharedString,
-    pub(super) title: SharedString,
-    pub(super) count: SharedString,
-}
-
-impl PlaylistRowText {
-    pub(super) fn new(playlist: &CollectionSummary) -> Self {
-        Self {
-            id: playlist.id.clone(),
-            element_id: SharedString::from(format!("user-playlist-{}", playlist.id.id)),
-            title: SharedString::from(playlist.title.clone()),
-            count: SharedString::from(
-                playlist
-                    .track_count
-                    .map(|n| n.to_string())
-                    .unwrap_or_default(),
-            ),
         }
     }
 }

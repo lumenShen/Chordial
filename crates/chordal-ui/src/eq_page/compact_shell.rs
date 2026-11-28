@@ -50,6 +50,9 @@ impl ChordialApp {
                 div()
                     .w(px(content_w))
                     .h_full()
+                    // 沉浸式：标题栏避开状态栏，底部导航避开手势条。
+                    .pt(px(crate::responsive::SafeArea::current().top))
+                    .pb(px(crate::responsive::SafeArea::current().bottom))
                     .font_family(pal.font.clone())
                     .flex()
                     .flex_col()

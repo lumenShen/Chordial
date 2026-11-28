@@ -84,6 +84,9 @@ impl AndroidPlatform {
                 self.for_each_window(|window| window.on_key(key_code, action, meta_state));
             }
             AndroidEvent::Back => self.for_each_window(|window| window.on_back()),
+            AndroidEvent::SafeArea => {
+                self.for_each_window(|window| window.on_safe_area_changed());
+            }
             AndroidEvent::Lifecycle { resumed } => {
                 self.for_each_window(|window| window.on_lifecycle(resumed));
             }

@@ -445,8 +445,8 @@ impl RenderOnce for AmllSlider {
             }
             notify_amll_slider_view(state, cx);
         };
-        let finish_up = finish.clone();
-        let finish_out = finish.clone();
+        let finish_up = finish;
+        let finish_out = finish;
 
         div()
             .id(SharedString::from(format!("amll-slider-{id}")))

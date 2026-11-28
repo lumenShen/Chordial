@@ -103,11 +103,12 @@ impl Default for IconMotion {
     }
 }
 
+type IconPathCache = HashMap<(u8, u32), Rc<Vec<Path<Pixels>>>>;
+
 thread_local! {
     /// 静止图标的已 tessellate 路径（局部坐标，原点 0,0）。
     /// 首次绘制时捕获，之后每帧只做平移 + 克隆，不再跑 lyon。
-    static ICON_PATH_CACHE: RefCell<HashMap<(u8, u32), Rc<Vec<Path<Pixels>>>>> =
-        RefCell::new(HashMap::new());
+    static ICON_PATH_CACHE: RefCell<IconPathCache> = RefCell::new(HashMap::new());
     static CAPTURE_PATHS: RefCell<Option<Vec<Path<Pixels>>>> = const { RefCell::new(None) };
 }
 
@@ -338,6 +339,7 @@ fn fill_circle(
     fill_circle_xf(window, color, origin, s, cx, cy, r, Xf::IDENTITY);
 }
 
+#[allow(clippy::too_many_arguments)] // 底层绘制入口：画布、样式、几何与变换。
 fn fill_circle_xf(
     window: &mut Window,
     color: Hsla,
@@ -369,6 +371,7 @@ fn fill_circle_xf(
 }
 
 /// 圆角矩形填充（用于 AMLL 双竖条的圆角端点）。
+#[allow(clippy::too_many_arguments)] // 底层绘制入口：画布、样式、几何与变换。
 fn fill_round_rect_xf(
     window: &mut Window,
     color: Hsla,
@@ -450,6 +453,7 @@ fn stroke_circle(
 }
 
 /// 圆弧描边（`Refresh` / `Headphones` 的开口弧）。
+#[allow(clippy::too_many_arguments)] // 底层绘制入口：画布、样式、几何与采样数。
 fn stroke_arc(
     window: &mut Window,
     color: Hsla,
@@ -877,7 +881,6 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::media::*;
-    use super::*;
 
     #[test]
     fn press_animation_hits_amll_keyframes() {

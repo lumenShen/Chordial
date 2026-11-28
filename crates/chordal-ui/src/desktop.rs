@@ -155,12 +155,14 @@ pub(crate) fn run_app(android: bool) {
     let startup_perf_overlay = cfg.perf_overlay && !android;
 
     Application::new().run(move |cx: &mut App| {
-        theme::Theme::for_mode(cfg.appearance).set_global(cx);
+        let startup_theme = theme::Theme::for_mode(cfg.appearance);
+        // 沉浸式系统栏：图标深浅必须跟主题一致，否则浅色主题下状态栏
+        // 图标会变成「白底白字」。
+        crate::set_system_bars_dark(startup_theme.is_dark());
+        startup_theme.set_global(cx);
         actions::install_keybindings(cx);
         input::install_input_keybindings(cx);
         main_state::install(
-            registry.clone(),
-            player.clone(),
             builders,
             local_sources,
             netease_sources,

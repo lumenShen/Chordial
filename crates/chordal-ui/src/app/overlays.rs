@@ -15,13 +15,13 @@ impl ChordialApp {
     }
 
     /// 抽屉显隐弹簧：从当前进度与速度换向，快速开合不会先跳到另一端。
-    fn retarget_drawer(&mut self, target: f32, now: Instant) {
+    fn retarget_drawer(&mut self, target: f32, now: Instant, cx: &App) {
         if let Some(spring) = self.motion.drawer.as_mut() {
             spring.retarget_with(target, spring.sample(now).velocity, now);
             return;
         }
         let from = 1.0 - target;
-        self.motion.drawer = Some(self.motion_tuning.spring(
+        self.motion.drawer = Some(current_tuning(cx).spring(
             Duration::from_secs_f32(Self::DRAWER_ANIM_MS / 1000.0),
             from,
             target,
@@ -39,7 +39,7 @@ impl ChordialApp {
         let now = Instant::now();
         self.drawer_open = true;
         self.drawer_page = DrawerPage::Root;
-        self.retarget_drawer(1.0, now);
+        self.retarget_drawer(1.0, now, cx);
         self.ensure_ui_anim_ticker(cx);
         cx.notify();
     }
@@ -49,7 +49,7 @@ impl ChordialApp {
             return;
         }
         self.drawer_open = false;
-        self.retarget_drawer(0.0, Instant::now());
+        self.retarget_drawer(0.0, Instant::now(), cx);
         self.ensure_ui_anim_ticker(cx);
         cx.notify();
     }

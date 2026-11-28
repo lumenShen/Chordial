@@ -152,6 +152,48 @@ fn raster_size_matches_render_scale() {
 }
 
 #[test]
+fn tiny_viewport_clamps_raster_before_allocating_buffers() {
+    // 回归：127×1 的视口配 ÷1 时，旧实现按 127×2 绘制，却只分配 127×1×4
+    // 字节的 scratch（len 508），写第二行时 `out[idx]` 越界 panic；崩溃日志
+    // 里多次出现 "the len is 508 but the index is ..."。
+    for (viewport_w, viewport_h, scale) in [
+        (127u32, 1u32, 1.0f32),
+        (127, 2, 0.5),
+        (1, 1, 0.25),
+        (428, 3, 0.25),
+        (5, 5, 0.5),
+    ] {
+        let mut renderer = MeshGradientRenderer::with_seed(17);
+        renderer.set_viewport(viewport_w, viewport_h);
+        renderer.set_render_scale(scale);
+        renderer.set_fps(60);
+        let (w, h, data) = test_album();
+        renderer.set_album_rgba(w, h, data);
+
+        let image = renderer
+            .render(16.0)
+            .expect("tiny viewport should still render an image");
+        let (raster_w, raster_h) = renderer.debug_raster_size();
+        let want = (
+            ((viewport_w as f32 * scale).ceil() as usize).max(2),
+            ((viewport_h as f32 * scale).ceil() as usize).max(2),
+        );
+        assert_eq!(
+            (raster_w, raster_h),
+            want,
+            "viewport {viewport_w}×{viewport_h}, scale {scale}"
+        );
+        let (out_w, out_h) = renderer.debug_size();
+        assert!(out_w >= 2 && out_h >= 2);
+        assert_eq!(
+            image.as_bytes(0).expect("frame bytes").len(),
+            out_w * out_h * 4,
+            "viewport {viewport_w}×{viewport_h}, scale {scale}"
+        );
+    }
+}
+
+#[test]
 fn single_axis_rounding_uses_upscale_instead_of_copy() {
     // 两种实际崩溃尺寸：展示预算只允许高度多出 1 像素。若仅按宽度倍率判断，
     // 会把光栅缓冲直接复制到更高的展示缓冲，触发 copy_from_slice 长度不匹配。

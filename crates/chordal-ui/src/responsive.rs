@@ -19,6 +19,39 @@ pub const MIN_WIDE_SPLIT_W: f32 = 820.0;
 /// 窗口允许的最小尺寸：接近 9:16 手机竖屏，同时保证 260px 内容列可用。
 pub const MIN_WINDOW_W: f32 = 360.0;
 pub const MIN_WINDOW_H: f32 = 520.0;
+/// Android 平板壳的起始宽度：≥ 该值改用「常驻抽屉 + 内容区」布局。
+pub const TABLET_MIN_W: f32 = 720.0;
+
+/// 系统栏 / 刘海安全区（逻辑像素）。桌面端全为 0。
+///
+/// 沉浸式布局的约定：底色（顶栏、播放页渐变、抽屉卡片）铺满到屏幕边缘，
+/// 只有**内容**按这里的四边内缩。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SafeArea {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl SafeArea {
+    pub fn current() -> Self {
+        #[cfg(target_os = "android")]
+        {
+            let (top, bottom, left, right) = crate::android::safe_area();
+            Self {
+                top,
+                bottom,
+                left,
+                right,
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::default()
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewportClass {
@@ -58,8 +91,10 @@ mod tests {
 
     #[test]
     fn minimum_window_is_a_valid_phone() {
+        const {
+            assert!(MIN_WINDOW_W < PHONE_MAX_W);
+            assert!(MIN_WINDOW_H <= 640.0);
+        }
         assert!(ViewportClass::of(MIN_WINDOW_W).is_phone());
-        assert!(MIN_WINDOW_W < PHONE_MAX_W);
-        assert!(MIN_WINDOW_H <= 640.0);
     }
 }

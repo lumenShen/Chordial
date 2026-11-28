@@ -53,7 +53,7 @@ impl ChordialApp {
         // 5s 静态保持期由上面的定时唤醒负责；弹簧起点放在保持期结束之后，
         // 因此保持期既不采样弹簧也不请求动画帧。
         self.motion.hint = Some(
-            self.motion_tuning
+            current_tuning(cx)
                 .spring(
                     Duration::from_secs_f32(Self::IMMERSIVE_HINT_FADE_MS / 1000.0),
                     1.0,
@@ -81,7 +81,7 @@ impl ChordialApp {
         .detach();
         // Dock→全屏：第一帧就是（当前进度的）Dock 卡片，随后与共享封面/曲名
         // 一起放大到满窗。
-        self.motion.dock = Some(self.motion_tuning.spring(
+        self.motion.dock = Some(current_tuning(cx).spring(
             Duration::from_secs_f32(Self::DOCK_EXPAND_MS / 1000.0),
             p,
             0.0,
@@ -90,9 +90,8 @@ impl ChordialApp {
             PROGRESS_TOL.0,
             PROGRESS_TOL.1,
         ));
-        self.portrait_page = PortraitPage::Art;
-        self.portrait_transition = None;
-        self.motion.portrait_enter = Some(self.motion_tuning.spring(
+        self.stage_transition = None;
+        self.motion.portrait_enter = Some(current_tuning(cx).spring(
             Duration::from_millis(260),
             0.0,
             1.0,
@@ -103,8 +102,6 @@ impl ChordialApp {
         ));
         self.portrait_toast = None;
         self.hide_drawer_now();
-        self.wide_lyrics_hidden = false;
-        self.compact_lyrics_open = false;
         self.stage_view = StageView::Lyrics;
         self.stage_view_menu_open = false;
         self.stage_chrome_hidden = false;
@@ -128,47 +125,7 @@ impl ChordialApp {
         // 沉浸层会接管 `lyric_view` 的样式与背景；先撤销手机壳的 Mesh
         // 背景标记，退出沉浸后下一帧才能重新套用手机播放页样式。
         self.phone_backdrop = PhoneBackdrop::Off;
-        let wide = !self.force_portrait
-            && self.viewport_width >= self.viewport_height
-            && self.viewport_width >= MIN_WIDE_SPLIT_W;
-        let white = gpui::Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 1.0,
-            a: 1.0,
-        };
-        self.lyric_view.update(cx, |view, _| {
-            // 沉浸层背景 = AMLL 的 Mesh Gradient（动画），铺满整个窗口：
-            // 光栅按低分辨率计算，由 GPU 双线性放大到屏幕。
-            view.set_text_visible(wide);
-            view.set_click_seek_enabled(wide);
-            // 浅色主题在主面板用纯色，但沉浸层必须用封面驱动的 Mesh，
-            // 否则会得到一块纯黑/纯纸色背景。
-            view.set_background_kind(BackgroundRendererKind::MeshGradient);
-            view.set_background_visible(!self.no_bg);
-            view.set_background_color(gpui::rgb(0x111111).into());
-            view.set_background_fps(30);
-            view.set_background_flow_speed(2.0);
-            view.set_colors(LyricRenderColors {
-                text: white,
-                // AMLL lyricSubLine 的 0.3 透明度由渲染层统一乘，这里给纯白。
-                translation: white,
-                overlay: gpui::Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: 0.0,
-                },
-                interlude_dot: white,
-                fallback_background: gpui::Hsla {
-                    h: 0.0,
-                    s: 0.0,
-                    l: 0.0,
-                    a: 1.0,
-                },
-                glow: white,
-            });
-        });
+        self.apply_lyric_presentation(cx);
     }
 
     // ---------- 播放页（AMLL 沉浸层 + 竖屏子页面） ----------
@@ -195,10 +152,6 @@ impl ChordialApp {
         self.track_menu = None;
         self.force_portrait = false;
         self.enter_immersive(cx);
-        // 窄窗/竖屏没有右侧歌词列，用布局 2 的全屏歌词承接这个入口。
-        self.compact_lyrics_open = true;
-        let target = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-        self.retarget_stage_request(target, Instant::now(), cx);
         cx.notify();
     }
 
@@ -207,54 +160,21 @@ impl ChordialApp {
         cx.notify();
     }
 
-    pub(super) fn set_portrait_page(&mut self, page: PortraitPage, cx: &mut Context<Self>) {
-        let from = self
-            .portrait_transition
-            .map(|t| t.to)
-            .unwrap_or(self.portrait_page);
-        if from == page {
-            return;
-        }
-        let now = Instant::now();
-        // FLIP：先记录当前屏幕上的共享元素几何（可能正处于上一段补间中），
-        // 再切换页面，最后补间到新页面的页头/大封面几何。播放页在宽屏
-        // 歌词可见时是 WideSplit，因此不能只看 `portrait_page` 的默认模态。
-        let art_mode = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-        let current_mode = if self.portrait_page == PortraitPage::Art {
-            art_mode
+    /// Esc / Android Back 在沉浸层内共用同一套呈现栈优先级。
+    pub(super) fn handle_immersive_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quality_dialog_open {
+            self.quality_dialog_open = false;
+        } else if self.stage_view_menu_open {
+            self.stage_view_menu_open = false;
+        } else if self.drawer_open {
+            self.close_drawer(cx);
+        } else if self.eq_open {
+            self.close_eq(cx);
         } else {
-            Self::stage_mode_for_page(self.portrait_page)
-        };
-        let target_mode = if page == PortraitPage::Art {
-            art_mode
-        } else {
-            Self::stage_mode_for_page(page)
-        };
-        // 页面与共享元素共用一次准备好的目标测量；测量帧保持源画面冻结，
-        // 下一页真正出现时位置和速度从当前可见状态接续。
-        if let Some(transition) = self.portrait_transition.as_mut() {
-            transition.retarget(page, now);
-        } else {
-            self.portrait_transition = Some(Transition::new(from, page, self.motion_tuning));
+            self.exit_immersive(cx);
         }
-        self.request_stage_to(target_mode, current_mode, now, cx);
-        self.portrait_page = page;
-        if page == PortraitPage::Queue
-            && let Some(position) = self.queue_pos
-        {
-            // 虚拟列表只渲染可视行；进入队列时把当前曲目滚到视口中心。
-            self.queue_scroll
-                .scroll_to_item(position, gpui::ScrollStrategy::Center);
-        }
-        self.ensure_ui_anim_ticker(cx);
+        window.focus(&self.focus_handle);
         cx.notify();
-    }
-
-    pub(super) fn stage_mode_for_page(page: PortraitPage) -> StageMode {
-        match page {
-            PortraitPage::Art => StageMode::CompactArt,
-            PortraitPage::Queue => StageMode::CompactQueue,
-        }
     }
 
     pub(super) fn source_stage_mode(&self) -> StageMode {
@@ -263,6 +183,47 @@ impl ChordialApp {
             self.phone_page,
             self.current_track.is_some(),
         )
+    }
+
+    pub(super) fn capture_shared_stage_content(&self) -> Arc<SharedStageContent> {
+        let (_, dock_artist) = self.dock_track_text();
+        Arc::new(SharedStageContent {
+            track_id: self.current_track.as_ref().map(|track| track.id.clone()),
+            cover: self.cover_image.clone(),
+            title: self.current_title_text(),
+            artist: self.current_artist_text(),
+            dock_artist: dock_artist.to_string(),
+        })
+    }
+
+    /// 切歌或异步封面落地时只替换共享内容，几何路线继续按原时间轴走。
+    pub(super) fn refresh_shared_stage_content(&mut self, now: Instant) {
+        let source_active = self
+            .motion
+            .dock
+            .as_ref()
+            .is_some_and(|spring| spring.active(now))
+            || self.sheet_drag.is_some();
+        if !self.shared_stage_active(now) && !source_active {
+            return;
+        }
+        let track_id = self.current_track.as_ref().map(|track| track.id.clone());
+        let changed = self.shared_stage_content.as_ref().is_none_or(|content| {
+            content.track_id != track_id
+                || match (&content.cover, &self.cover_image) {
+                    (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+                    (None, None) => false,
+                    _ => true,
+                }
+        });
+        if !changed {
+            return;
+        }
+        let content = self.capture_shared_stage_content();
+        self.shared_stage_content = Some(content.clone());
+        if let Some(request) = self.stage_request.as_mut() {
+            request.content = content;
+        }
     }
 
     /// 冻结当前可见几何并请求目标布局测量；公式只在首次测量前作为兜底。
@@ -274,40 +235,71 @@ impl ChordialApp {
         cx: &mut Context<Self>,
     ) {
         let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
-        let (from_mode, from, velocity, cover_scale) = if let Some(request) = self.stage_request {
-            (
-                request.from_mode,
-                request.from,
-                request.velocity,
-                request.cover_scale,
-            )
-        } else if let Some(spring) = self.motion.stage.as_ref() {
-            (
-                spring.to_mode(),
-                spring.sample(now),
-                spring.velocity(now),
-                cover_scale,
-            )
-        } else {
-            let mode = if self.immersive {
-                fallback
-            } else {
-                self.source_stage_mode()
-            };
-            let geometry = self
-                .stage_measurements
-                .cached_current(
-                    mode,
-                    self.viewport_width,
-                    self.viewport_height,
-                    cover_scale,
-                    1.0 - self.stage_chrome_visibility(now),
+        let safe_area = crate::responsive::SafeArea::current();
+        let (from_mode, from, velocity, cover_scale, created_at) =
+            if let Some(request) = self.stage_request.as_ref() {
+                (
+                    request.from_mode,
+                    request.from,
+                    request.velocity,
+                    request.cover_scale,
+                    request.created_at,
                 )
-                .unwrap_or_else(|| {
-                    immersive_geometry(mode, self.viewport_width, self.viewport_height)
-                });
-            (mode, geometry, StageGeometry::default(), cover_scale)
-        };
+            } else if let Some(transition) = self.source_stage_transition {
+                let p = self.immersive_dock_progress(now, self.viewport_height);
+                (
+                    transition.from_mode,
+                    transition.geometry(p),
+                    StageGeometry::default(),
+                    cover_scale,
+                    now,
+                )
+            } else if let Some(spring) = self.motion.stage.as_ref() {
+                (
+                    spring.to_mode(),
+                    spring.sample(now),
+                    spring.velocity(now),
+                    cover_scale,
+                    now,
+                )
+            } else {
+                let mode = if self.immersive {
+                    fallback
+                } else {
+                    self.source_stage_mode()
+                };
+                let geometry = self
+                    .stage_measurements
+                    .cached_current(
+                        mode,
+                        self.viewport_width,
+                        self.viewport_height,
+                        safe_area,
+                        cover_scale,
+                        1.0 - self.stage_chrome_visibility(now),
+                    )
+                    .unwrap_or_else(|| {
+                        crate::layout_morph::immersive_geometry_in(
+                            mode,
+                            self.viewport_width,
+                            self.viewport_height,
+                            safe_area,
+                        )
+                    });
+                (mode, geometry, StageGeometry::default(), cover_scale, now)
+            };
+        let content = self.capture_shared_stage_content();
+        self.shared_stage_content = Some(content.clone());
+        let source_progress = (from_mode.is_source() || to_mode.is_source()).then(|| {
+            self.motion
+                .dock
+                .as_ref()
+                .map(|spring| {
+                    let sample = spring.sample(now);
+                    (sample.value, sample.velocity)
+                })
+                .unwrap_or_else(|| (self.immersive_dock_progress(now, self.viewport_height), 0.0))
+        });
         self.motion.stage = None;
         self.stage_request = Some(StageRequest {
             from_mode,
@@ -315,31 +307,17 @@ impl ChordialApp {
             velocity,
             to_mode,
             cover_scale,
+            safe_area,
+            created_at,
+            content,
+            source_progress,
         });
         self.ensure_ui_anim_ticker(cx);
     }
 
-    pub(super) fn retarget_stage_request(
-        &mut self,
-        to_mode: StageMode,
-        now: Instant,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(request) = self.stage_request.as_mut() {
-            request.to_mode = to_mode;
-        } else {
-            let fallback = self
-                .motion
-                .stage
-                .as_ref()
-                .map(|spring| spring.to_mode())
-                .unwrap_or(to_mode);
-            self.request_stage_to(to_mode, fallback, now, cx);
-        }
-    }
-
     pub(super) fn shared_stage_active(&self, now: Instant) -> bool {
         self.stage_request.is_some()
+            || self.source_stage_transition.is_some()
             || self
                 .motion
                 .stage
@@ -363,6 +341,7 @@ impl ChordialApp {
                 .unwrap_or(mode)
         };
         let live_cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
+        let safe_area = crate::responsive::SafeArea::current();
         let requested_cover_scale = self
             .stage_request
             .as_ref()
@@ -376,43 +355,62 @@ impl ChordialApp {
         };
 
         if let Some(request) = self.stage_request.take() {
-            if let Some(target) = self
+            let source_progress = request.source_progress;
+            let target = self
                 .stage_measurements
                 .cached_current(
                     request.to_mode,
                     self.viewport_width,
                     self.viewport_height,
+                    safe_area,
                     cover_scale,
                     idle_shift,
                 )
                 .filter(|geometry| geometry.is_valid())
-            {
+                .or_else(|| {
+                    (request.to_mode == StageMode::CompactPanel
+                        || now.saturating_duration_since(request.created_at)
+                            >= Duration::from_millis(120))
+                    .then(|| {
+                        crate::layout_morph::immersive_geometry_in(
+                            request.to_mode,
+                            self.viewport_width,
+                            self.viewport_height,
+                            request.safe_area,
+                        )
+                    })
+                });
+            if let Some(target) = target {
                 let touches_source = request.from_mode.is_source() || request.to_mode.is_source();
-                let spec = if touches_source {
-                    self.motion
-                        .dock
-                        .as_ref()
-                        .map(|spring| spring.spec())
-                        .unwrap_or_else(|| {
-                            self.motion_tuning
-                                .spec(Duration::from_secs_f32(Self::DOCK_EXPAND_MS / 1000.0))
-                        })
+                if touches_source {
+                    if let Some((p, velocity)) = source_progress
+                        && let Some(dock) = self.motion.dock.as_mut()
+                    {
+                        let target = dock.target();
+                        dock.retarget_from_with(p, target, velocity, now);
+                    }
+                    self.source_stage_transition = Some(SourceStageTransition {
+                        from_mode: request.from_mode,
+                        from: request.from,
+                        to: target,
+                    });
                 } else {
-                    self.portrait_transition
+                    let spec = self
+                        .stage_transition
                         .as_ref()
                         .map(|transition| transition.spec())
-                        .unwrap_or_else(|| self.motion_tuning.physical(1.0, 30.0, 200.0, false))
-                };
-                self.motion.stage = Some(crate::motion::StageSpring::new_with_velocity(
-                    request.from,
-                    request.velocity,
-                    target,
-                    request.from_mode,
-                    request.to_mode,
-                    now,
-                    spec,
-                ));
-                if let Some(transition) = self.portrait_transition.as_mut() {
+                        .unwrap_or_else(|| current_tuning(cx).spec(Duration::from_millis(240)));
+                    self.motion.stage = Some(crate::motion::StageSpring::new_with_velocity(
+                        request.from,
+                        request.velocity,
+                        target,
+                        request.from_mode,
+                        request.to_mode,
+                        now,
+                        spec,
+                    ));
+                }
+                if let Some(transition) = self.stage_transition.as_mut() {
                     transition.begin(now);
                 }
             } else {
@@ -421,7 +419,17 @@ impl ChordialApp {
         } else if measured
             && let Some(spring) = self.motion.stage.as_mut()
             && spring.to_mode() == mode
-            && let Some(target) = self.stage_measurements.cached(mode)
+            // 只接受当前视口/封面缩放/闲置位移下测得的几何。`cached(mode)`
+            // 会返回该模态任意一次旧测量；窗口刚被拖动缩小时，它会把舞台
+            // 收口到旧窗口的坐标，封面/曲名就会飞到屏幕外或压在别的控件上。
+            && let Some(target) = self.stage_measurements.cached_current(
+                mode,
+                self.viewport_width,
+                self.viewport_height,
+                safe_area,
+                live_cover_scale,
+                idle_shift,
+            )
         {
             spring.retarget(target, mode, now);
         }
@@ -466,54 +474,48 @@ impl ChordialApp {
             measure_mode,
             self.viewport_width,
             self.viewport_height,
+            safe_area,
             measurement_scale,
             idle_shift,
             origin,
             force,
         );
-    }
-
-    /// 当前是否使用布局 1（宽屏/类平板 + 歌词可见）。
-    ///
-    /// 布局 1 的唯一判据是「横向窗口且歌词可见」；竖屏、无歌词、用户收起歌词
-    /// 都回落到布局 2。这样布局不再由两套页面分别决定，避免再次漂移。
-    pub(super) fn layout_one_active(&self, cx: &App, width: f32, height: f32) -> bool {
-        !self.force_portrait
-            && width >= height
-            && width >= MIN_WIDE_SPLIT_W
-            && self.lyric_view.read(cx).has_lyrics()
-            && !self.wide_lyrics_hidden
-    }
-
-    /// 宽屏沉浸层：歌词开/关在「布局 1」与「布局 2」之间切换，
-    /// 播放器列与歌词列走同一套共享元素 FLIP。
-    pub(super) fn toggle_wide_lyrics(&mut self, cx: &mut Context<Self>) {
-        if !self.layout_can_toggle_lyrics(cx) {
-            return;
+        if self.stage_request.is_none()
+            && let Some(transition) = self.stage_transition.as_mut()
+        {
+            transition.begin(now);
         }
-        let view = if self.stage_view == StageView::Lyrics {
-            StageView::MainOnly
-        } else {
-            StageView::Lyrics
+    }
+
+    pub(super) fn immersive_layout_context(&self, cx: &App) -> immersive_layout::LayoutContext {
+        immersive_layout::LayoutContext {
+            width: self.viewport_width,
+            height: self.viewport_height,
+            safe_area: crate::responsive::SafeArea::current(),
+            force_portrait: self.force_portrait,
+            has_lyrics: self.lyric_view.read(cx).has_lyrics(),
+        }
+    }
+
+    pub(super) fn immersive_layout(&self, cx: &App) -> immersive_layout::ImmersiveLayout {
+        self.immersive_layout_context(cx).resolve(self.stage_view)
+    }
+
+    /// 当前是否使用左播放列 + 右内容列的宽屏布局。
+    pub(super) fn layout_one_active(&self, cx: &App, width: f32, height: f32) -> bool {
+        let context = immersive_layout::LayoutContext {
+            width,
+            height,
+            safe_area: crate::responsive::SafeArea::current(),
+            force_portrait: self.force_portrait,
+            has_lyrics: self.lyric_view.read(cx).has_lyrics(),
         };
-        self.set_stage_view(view, cx);
+        context.resolve(self.stage_view) == immersive_layout::ImmersiveLayout::WideSplit
     }
 
     /// 右侧内容区是否以分栏形式存在。
-    ///
-    /// 歌词 / 队列 / 音频详情共用这同一块区域；「仅显示主内容」收起它。
-    /// 宽屏用左播放列 + 右内容列，窄窗让播放列退到背后只留右侧内容。
     pub(super) fn stage_split_active(&self, cx: &App, width: f32, height: f32) -> bool {
-        if self.portrait_page != PortraitPage::Art || self.stage_view == StageView::MainOnly {
-            return false;
-        }
-        let landscape = !self.force_portrait && width >= height && width >= MIN_WIDE_SPLIT_W;
-        landscape && (self.stage_view != StageView::Lyrics || self.lyric_view.read(cx).has_lyrics())
-    }
-
-    /// 用视口尺寸判断分栏（动画层与渲染层共用同一判据）。
-    pub(super) fn stage_split_active_viewport(&self, cx: &App) -> bool {
-        self.stage_split_active(cx, self.viewport_width, self.viewport_height)
+        self.layout_one_active(cx, width, height)
     }
 
     /// 当前界面实际展示的视图。手机壳播放页只有主播放列，歌词/队列/音频
@@ -526,8 +528,7 @@ impl ChordialApp {
         }
     }
 
-    /// 右下角选择器的唯一入口。切换视图时保留共享元素的 FLIP 补间，
-    /// 并让歌词开关的两个旧状态位跟新视图保持一致。
+    /// 右下角选择器的唯一入口。视图意图与布局派生只有这一条写入路径。
     pub(super) fn set_stage_view(&mut self, view: StageView, cx: &mut Context<Self>) {
         if view == StageView::Lyrics && !self.lyric_view.read(cx).has_lyrics() {
             self.show_portrait_toast("暂无歌词", cx);
@@ -561,54 +562,62 @@ impl ChordialApp {
             cx.notify();
             return;
         }
+
         let now = Instant::now();
-        let old_split = self.stage_split_active_viewport(cx);
-        let old_page = self.portrait_page;
-        let old_mode = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-        self.stage_view = view;
+        let old_view = self.stage_view;
         self.stage_view_menu_open = false;
-        self.wide_lyrics_hidden = view != StageView::Lyrics;
-        self.compact_lyrics_open = view == StageView::Lyrics;
-        if self.portrait_page != PortraitPage::Art {
-            self.portrait_page = PortraitPage::Art;
-            self.portrait_transition = None;
+        if old_view == view {
+            self.note_stage_interaction(cx);
+            cx.notify();
+            return;
         }
-        let new_split = self.stage_split_active_viewport(cx);
-        if old_split != new_split || old_page != PortraitPage::Art {
-            let from = old_mode;
-            let to = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-            self.request_stage_to(to, from, now, cx);
-            self.ensure_ui_anim_ticker(cx);
+        let context = self.immersive_layout_context(cx);
+        let old_layout = context.resolve(old_view);
+        let old_mode = old_layout.stage_mode();
+        self.stage_view = view;
+        let new_layout = context.resolve(view);
+        let new_mode = new_layout.stage_mode();
+        let geometry_changes = old_mode != new_mode
+            || old_layout.shares_stage() != new_layout.shares_stage()
+            || self.stage_request.is_some();
+        if geometry_changes {
+            self.request_stage_to(new_mode, old_mode, now, cx);
         }
+        if let Some(transition) = self.stage_transition.as_mut() {
+            transition.retarget(view, new_layout, now);
+        } else {
+            self.stage_transition = Some(immersive_layout::StageViewTransition::new(
+                old_view,
+                view,
+                old_layout,
+                new_layout,
+                current_tuning(cx),
+                now,
+            ));
+        }
+        if !geometry_changes && let Some(transition) = self.stage_transition.as_mut() {
+            transition.begin(now);
+        }
+        if view == StageView::Queue
+            && let Some(position) = self.queue_pos
+        {
+            self.queue_scroll
+                .scroll_to_item(position, gpui::ScrollStrategy::Center);
+        }
+        self.ensure_ui_anim_ticker(cx);
         self.note_stage_interaction(cx);
         cx.notify();
     }
 
-    /// 歌词开关只对「横向窗口 + 当前有歌词」有意义。
-    pub(super) fn layout_can_toggle_lyrics(&self, cx: &App) -> bool {
-        !self.force_portrait
-            && self.viewport_width >= self.viewport_height
-            && self.viewport_width >= MIN_WIDE_SPLIT_W
-            && self.lyric_view.read(cx).has_lyrics()
-    }
-
-    /// 布局 2 是否应显示全屏歌词。
-    ///
-    /// 条件：用户主动打开歌词、窗口无法使用布局 1（竖屏 / 窄窗 / 强制
-    /// 竖屏）、停留在播放页（队列子页不铺歌词文字）且当前确实有歌词。
+    /// 紧凑布局是否应显示全屏歌词。
     pub(super) fn compact_lyrics_visible(&self, cx: &App) -> bool {
-        self.compact_lyrics_open
-            && self.portrait_page == PortraitPage::Art
-            && !self.layout_can_toggle_lyrics(cx)
-            && self.lyric_view.read(cx).has_lyrics()
+        self.immersive
+            && self.immersive_layout(cx) == immersive_layout::ImmersiveLayout::CompactLyrics
     }
 
-    /// 沉浸页当前是否在显示歌词文字（布局 1 右列或布局 2 全屏）。
+    /// 沉浸页当前是否在显示歌词文字（宽屏右列或紧凑全屏歌词）。
     pub(super) fn immersive_lyrics_visible(&self, cx: &App) -> bool {
-        self.immersive
-            && self.portrait_page == PortraitPage::Art
-            && (self.layout_one_active(cx, self.viewport_width, self.viewport_height)
-                || self.compact_lyrics_visible(cx))
+        self.immersive && self.immersive_layout(cx).lyrics_visible()
     }
 
     /// 右下角常驻歌词按钮的唯一入口：宽屏在布局 1/2 间切换，
@@ -629,7 +638,23 @@ impl ChordialApp {
     // ---------- 断点与手机壳状态 ----------
 
     pub(super) fn is_phone(&self) -> bool {
-        self.viewport_class.is_phone()
+        // Android 没有桌面窗口：不论屏幕多宽都走移动壳，宽度只决定
+        // 「手机单列」还是「平板常驻抽屉」两种排布。
+        crate::MOBILE_SHELL || self.viewport_class.is_phone()
+    }
+
+    /// 平板壳：移动端且宽度达到平板断点（常驻左侧抽屉 + 内容区）。
+    pub(super) fn is_tablet_shell(&self) -> bool {
+        crate::MOBILE_SHELL && self.viewport_width >= crate::responsive::TABLET_MIN_W
+    }
+
+    /// 平板横屏的分栏播放页：左边封面 + 控件，右边歌词。
+    pub(super) fn tablet_split_player(&self) -> bool {
+        self.is_tablet_shell()
+            && !self.immersive
+            && self.page.is_none()
+            && self.phone_page == PhonePage::Player
+            && self.viewport_width > self.viewport_height * 1.05
     }
 
     /// 手机壳（非沉浸层）才有「播放页 / 曲库页」的切换。
@@ -699,7 +724,7 @@ impl ChordialApp {
         self.track_menu = None;
         self.selection = None;
         if from < 0.999 {
-            self.motion.phone_sheet = Some(self.motion_tuning.spring(
+            self.motion.phone_sheet = Some(current_tuning(cx).spring(
                 Duration::from_millis(200),
                 from,
                 1.0,
@@ -721,7 +746,7 @@ impl ChordialApp {
         let now = Instant::now();
         let from = self.phone_sheet_progress(now);
         self.phone_sheet = None;
-        self.motion.phone_sheet = Some(self.motion_tuning.spring(
+        self.motion.phone_sheet = Some(current_tuning(cx).spring(
             Duration::from_millis(200),
             from,
             0.0,
@@ -765,7 +790,7 @@ impl ChordialApp {
         let height = self.viewport_height.max(1.0);
         let now = Instant::now();
         if let Some(drag) = &mut self.phone_sheet {
-            if drag.release(height, now, self.motion_tuning) {
+            if drag.release(height, now, current_tuning(cx)) {
                 self.ensure_ui_anim_ticker(cx);
             } else if !drag.engaged() {
                 // 只是按住/轻点：按当前进度落在最近的一端，不留下一个
@@ -971,7 +996,7 @@ impl ChordialApp {
             if swipe.engaged() {
                 self.phone_swipe_suppress_click = Some(now);
             }
-            if swipe.release(width, now, self.motion_tuning) {
+            if swipe.release(width, now, current_tuning(cx)) {
                 self.ensure_ui_anim_ticker(cx);
                 cx.notify();
             } else if !swipe.engaged() {
@@ -1287,7 +1312,10 @@ impl ChordialApp {
             }
             (ViewportClass::Phone, _) => {
                 self.hide_drawer_now();
-                self.phone_page = PhonePage::Player;
+                // 移动端变宽只是换成平板排布，不强制跳到播放页。
+                if !crate::MOBILE_SHELL {
+                    self.phone_page = PhonePage::Player;
+                }
             }
             _ => {}
         }
@@ -1297,11 +1325,80 @@ impl ChordialApp {
         cx.notify();
     }
 
+    /// 歌词呈现的唯一入口：沉浸、手机播放页和主面板各自使用一套样式。
+    /// 主题切换、尺寸变化、进入/退出沉浸都只调用这里，避免样式所有权漂移。
+    pub(super) fn apply_lyric_presentation(&mut self, cx: &mut Context<Self>) {
+        if self.immersive {
+            let white = gpui::white();
+            let style = immersive_lyric_style(
+                self.viewport_width,
+                self.viewport_height,
+                self.lyric_sweep_fade_em,
+            );
+            self.lyric_view.update(cx, |view, _| {
+                view.set_background_kind(BackgroundRendererKind::MeshGradient);
+                view.set_background_visible(!self.no_bg);
+                view.set_background_color(gpui::rgb(0x111111).into());
+                view.set_background_fps(30);
+                view.set_background_flow_speed(2.0);
+                view.set_colors(LyricRenderColors {
+                    text: white,
+                    translation: white,
+                    overlay: gpui::Hsla {
+                        h: 0.0,
+                        s: 0.0,
+                        l: 0.0,
+                        a: 0.0,
+                    },
+                    interlude_dot: white,
+                    fallback_background: gpui::black(),
+                    glow: white,
+                });
+                view.set_text_style(style);
+            });
+            return;
+        }
+
+        if self.phone_backdrop != PhoneBackdrop::Off
+            || (self.phone_shell_active() && self.current_track.is_some())
+        {
+            self.phone_backdrop = PhoneBackdrop::Off;
+            self.sync_phone_backdrop(cx);
+            return;
+        }
+
+        let theme = Theme::get(cx).clone();
+        self.lyric_view.update(cx, |view, _| {
+            view.set_text_visible(true);
+            view.set_click_seek_enabled(true);
+            view.set_layout_when_hidden(false);
+            view.set_background_visible(true);
+            view.set_background_bounds(None);
+            view.set_background_kind(if theme.is_dark() {
+                BackgroundRendererKind::MeshGradient
+            } else {
+                BackgroundRendererKind::Css
+            });
+            view.set_background_color(theme.bg);
+            view.set_colors(LyricRenderColors {
+                text: theme.text,
+                translation: theme.text_dim,
+                overlay: theme.overlay,
+                interlude_dot: theme.text,
+                fallback_background: theme.bg,
+                glow: theme.playing,
+            });
+            view.set_text_style(compact_lyric_style(&theme, self.lyric_sweep_fade_em));
+            view.set_bottom_mask(-1.0);
+        });
+    }
+
     /// 手机壳与沉浸层共用 `lyric_view`。这里把「播放页背景 / 不占用」
     /// 收敛成一次显式迁移，避免每帧重置或两个页面同时渲染。
     pub(super) fn sync_phone_backdrop(&mut self, cx: &mut Context<Self>) {
         let mode = if self.phone_shell_active() && self.current_track.is_some() {
             match self.phone_page {
+                PhonePage::Player if self.tablet_split_player() => PhoneBackdrop::Split,
                 PhonePage::Player => PhoneBackdrop::Player,
                 PhonePage::Browse => PhoneBackdrop::Off,
             }
@@ -1312,6 +1409,43 @@ impl ChordialApp {
             return;
         }
         self.phone_backdrop = mode;
+        if mode == PhoneBackdrop::Split {
+            // 分栏：歌词文字显示在右侧面板，背景由页面渐变承担，
+            // 避免左右两半的底色不一致。
+            let (width, height) = (self.viewport_width, self.viewport_height);
+            let sweep = self.lyric_sweep_fade_em;
+            let no_blur = self.no_blur;
+            let style = immersive_lyric_style(width, height, sweep);
+            let white = gpui::white();
+            self.lyric_view.update(cx, |view, _| {
+                view.set_text_visible(true);
+                view.set_click_seek_enabled(true);
+                view.set_player_config(LyricPlayerConfig {
+                    align_anchor: AlignAnchor::Center,
+                    align_position: 0.5,
+                    enable_blur: !no_blur,
+                    ..LyricPlayerConfig::default()
+                });
+                view.set_background_visible(false);
+                view.set_background_bounds(None);
+                view.set_background_color(gpui::rgb(0x14141B).into());
+                view.set_colors(LyricRenderColors {
+                    text: white,
+                    translation: white.opacity(0.62),
+                    overlay: gpui::Hsla {
+                        h: 0.0,
+                        s: 0.0,
+                        l: 0.0,
+                        a: 0.0,
+                    },
+                    interlude_dot: white,
+                    fallback_background: gpui::rgb(0x14141B).into(),
+                    glow: white,
+                });
+                view.set_text_style(style);
+            });
+            return;
+        }
         if mode != PhoneBackdrop::Off {
             let (width, height) = (self.viewport_width, self.viewport_height);
             let scale = self.background_render_scale();

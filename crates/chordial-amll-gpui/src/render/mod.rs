@@ -1192,6 +1192,7 @@ impl LyricCanvas {
 }
 
 /// 绘制一层歌词（当前层或淡出层）。切换参数 `fade` 只影响字形，不影响行状态。
+#[allow(clippy::too_many_arguments)] // 绘制层需要的文档、缓存、样式与遮罩参数。
 fn paint_lyric_layer(
     window: &mut Window,
     bounds: Bounds<Pixels>,

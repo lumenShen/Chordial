@@ -46,11 +46,11 @@ crates/
 │   ├── render.rs       #   逐字形绘制 / 整行扫光 / 逐词上浮 / 强调词逐字+辉光 / 呼吸点
 │   └── background.rs   #   Mesh Gradient（BHP 网格 CPU 光栅）+ CSS + None
 └── chordal-ui          # gpui 前端
-    ├── app.rs          #   三栏 / 悬浮 Dock / 共用 AMLL 播放器列 / 宽屏沉浸层
+    ├── app/             #   三栏 / 悬浮 Dock / 共用 AMLL 播放器列 / 宽屏沉浸层
     ├── player_page.rs  #   竖屏页面模型与队列纵向过渡
     ├── layout_morph.rs #   宽屏/竖屏共享元素 FLIP 几何真值源
     ├── motion.rs       #   状态型动画的统一解析弹簧与帧事件
-    ├── eq_page.rs      #   均衡器桌面控制台 / 紧凑布局
+    ├── eq_page/        #   均衡器桌面控制台 / 紧凑布局
     ├── input.rs        #   支持中文 IME 的单行输入框（EntityInputHandler 全实现）
     ├── lyrics.rs       #   Lyrics → AMLL 模型、封面下载/解码（后台线程）
     └── ...

@@ -125,29 +125,6 @@ fn page_header(
         .into_any_element()
 }
 
-fn section_title(theme: &Theme, title: &'static str, meta: Option<String>) -> AnyElement {
-    div()
-        .h(px(28.0))
-        .mt(px(18.0))
-        .flex()
-        .items_end()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(10.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.text_faint)
-                .child(title),
-        )
-        .children(meta.map(|meta| {
-            div()
-                .text_size(px(9.5))
-                .text_color(theme.text_faint)
-                .child(SharedString::from(meta))
-        }))
-        .into_any_element()
-}
-
 /// 带柔和色调的图标徽章：用于源 Hero、统计卡、状态卡。
 fn icon_badge(theme: &Theme, icon: crate::icons::Icon, size: f32, tint: gpui::Hsla) -> AnyElement {
     let dark = theme.is_dark();
@@ -191,6 +168,7 @@ fn status_pill(theme: &Theme, text: impl Into<SharedString>, color: gpui::Hsla) 
 }
 
 /// 源页面顶部统一 Hero：图标徽章 + 标题 + 描述 + 状态 + 操作。
+#[allow(clippy::too_many_arguments)] // 内容、状态与操作都是独立渲染片段。
 fn source_hero(
     theme: &Theme,
     icon: crate::icons::Icon,
@@ -568,6 +546,7 @@ fn feed_note(theme: &Theme, text: impl Into<SharedString>, danger: bool) -> AnyE
 }
 
 /// 推荐曲目区块：最多展示 8 首，点击把整段推荐作为队列播放。
+#[allow(clippy::too_many_arguments)] // 数据、加载态与点击上下文作为一组渲染参数。
 fn feed_track_section(
     theme: &Theme,
     title: &'static str,
@@ -678,6 +657,7 @@ fn feed_track_section(
 }
 
 /// 推荐歌单区块：点击打开集合页，可在集合页内订阅到「我的歌单」。
+#[allow(clippy::too_many_arguments)] // 数据、加载态与点击上下文作为一组渲染参数。
 fn feed_collection_section(
     theme: &Theme,
     title: &'static str,
@@ -779,6 +759,7 @@ fn feed_collection_section(
 
 /// 推荐入口卡片：专辑图 + 名称 + 描述 + 曲数，点开进入详情列表。
 /// 4 个入口横向排列，避免把完整曲目直接铺在源页面里。
+#[allow(clippy::too_many_arguments)] // 卡片内容、配色与点击上下文都是独立渲染参数。
 fn feed_entry_card(
     theme: &Theme,
     cover_seed: &str,
@@ -3120,7 +3101,6 @@ impl ChordialApp {
                     let row = list_rows.get(index)?;
                     let weak = list_weak.clone();
                     let playlist_id = playlist_id.clone();
-                    let editable = editable;
                     let row_theme = list_theme.clone();
                     let unavailable = row.unavailable;
                     let track = row.track.clone();

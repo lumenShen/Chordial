@@ -412,12 +412,12 @@ pub const PROGRESS_TOL: (f32, f32) = (0.002, 0.05);
 /// 像素型通道的常用容差。
 pub const PIXEL_TOL: (f32, f32) = (1.0, 24.0);
 
-/// `StageGeometry` 的 14 个通道一起走同一条弹簧，几何不会散架。
+/// `StageGeometry` 的 15 个通道一起走同一条弹簧，几何不会散架。
 #[derive(Debug, Clone)]
 pub struct StageSpring {
     pub from: StageGeometry,
     pub to: StageGeometry,
-    channels: [MotionSpring; 14],
+    channels: [MotionSpring; 15],
     from_mode: StageMode,
     to_mode: StageMode,
 }
@@ -459,7 +459,8 @@ impl StageSpring {
             from,
             to,
             channels: std::array::from_fn(|i| {
-                MotionSpring::new(a[i], b[i], v[i], now, spec, PIXEL_TOL.0, PIXEL_TOL.1)
+                let (value_tol, velocity_tol) = GEOMETRY_TOLERANCES[i];
+                MotionSpring::new(a[i], b[i], v[i], now, spec, value_tol, velocity_tol)
             }),
             from_mode,
             to_mode,
@@ -467,7 +468,7 @@ impl StageSpring {
     }
 
     pub fn sample(&self, now: Instant) -> StageGeometry {
-        let mut c = [0.0f32; 14];
+        let mut c = [0.0f32; 15];
         for (slot, spring) in c.iter_mut().zip(self.channels.iter()) {
             *slot = spring.value(now);
         }
@@ -475,9 +476,8 @@ impl StageSpring {
     }
 
     /// 回归测试用：断言打断前后 14 个通道的速度都连续。
-    #[allow(dead_code)]
     pub fn velocity(&self, now: Instant) -> StageGeometry {
-        let mut c = [0.0f32; 14];
+        let mut c = [0.0f32; 15];
         for (slot, spring) in c.iter_mut().zip(self.channels.iter()) {
             *slot = spring.sample(now).velocity;
         }
@@ -512,6 +512,7 @@ impl StageSpring {
         self.from_mode.is_source() || self.to_mode.is_source()
     }
 
+    #[cfg(test)]
     pub fn source_progress(&self, now: Instant) -> f32 {
         let delta = self.to.cover.w - self.from.cover.w;
         if delta.abs() < 0.01 {
@@ -540,7 +541,25 @@ impl StageSpring {
     }
 }
 
-fn geometry_channels(g: StageGeometry) -> [f32; 14] {
+const GEOMETRY_TOLERANCES: [(f32, f32); 15] = [
+    PIXEL_TOL,
+    PIXEL_TOL,
+    PIXEL_TOL,
+    PIXEL_TOL,
+    (0.1, 2.0),
+    PIXEL_TOL,
+    PIXEL_TOL,
+    PIXEL_TOL,
+    PIXEL_TOL,
+    (0.1, 2.0),
+    (0.1, 2.0),
+    (0.05, 0.5),
+    (0.5, 5.0),
+    (0.5, 5.0),
+    PROGRESS_TOL,
+];
+
+fn geometry_channels(g: StageGeometry) -> [f32; 15] {
     [
         g.cover.x,
         g.cover.y,
@@ -556,10 +575,11 @@ fn geometry_channels(g: StageGeometry) -> [f32; 14] {
         g.line_gap,
         g.title_weight,
         g.artist_weight,
+        g.opacity,
     ]
 }
 
-fn channels_geometry(c: [f32; 14]) -> StageGeometry {
+fn channels_geometry(c: [f32; 15]) -> StageGeometry {
     StageGeometry {
         cover: crate::layout_morph::StageRect {
             x: c[0],
@@ -579,6 +599,7 @@ fn channels_geometry(c: [f32; 14]) -> StageGeometry {
         line_gap: c[11],
         title_weight: c[12],
         artist_weight: c[13],
+        opacity: c[14],
     }
 }
 
@@ -962,9 +983,35 @@ mod tests {
     }
 
     #[test]
+    fn stage_spring_interpolates_shared_opacity_with_geometry() {
+        let now = Instant::now();
+        let from = StageGeometry {
+            opacity: 1.0,
+            ..Default::default()
+        };
+        let to = StageGeometry {
+            opacity: 0.0,
+            ..Default::default()
+        };
+        let spring = StageSpring::new_with_velocity(
+            from,
+            StageGeometry::default(),
+            to,
+            StageMode::CompactArt,
+            StageMode::CompactPanel,
+            now,
+            spec(),
+        );
+        let mid = spring.sample(now + Duration::from_millis(120)).opacity;
+        assert!(mid > 0.0 && mid < 1.0, "mid={mid}");
+        assert_eq!(spring.sample(now).opacity, 1.0);
+        assert_eq!(spring.sample(now + Duration::from_secs(2)).opacity, 0.0);
+    }
+
+    #[test]
     fn source_progress_moves_card_and_shared_geometry_together() {
         let now = Instant::now();
-        let mut source = StageGeometry {
+        let source = StageGeometry {
             cover: crate::layout_morph::StageRect {
                 x: 0.0,
                 y: 0.0,
@@ -1004,17 +1051,19 @@ mod tests {
     #[test]
     fn collapsing_dock_stays_committed_until_exit_is_finished() {
         let now = Instant::now();
-        let mut system = MotionSystem::default();
-        system.dock = Some(MotionSpring::new(
-            0.0,
-            1.0,
-            0.0,
-            now,
-            spec(),
-            PROGRESS_TOL.0,
-            PROGRESS_TOL.1,
-        ));
-        system.dock_collapsing = true;
+        let mut system = MotionSystem {
+            dock: Some(MotionSpring::new(
+                0.0,
+                1.0,
+                0.0,
+                now,
+                spec(),
+                PROGRESS_TOL.0,
+                PROGRESS_TOL.1,
+            )),
+            dock_collapsing: true,
+            ..Default::default()
+        };
         let events = system.advance(now + Duration::from_secs(2));
         assert!(events.immersive_exit_done);
         assert!(system.dock.is_none());

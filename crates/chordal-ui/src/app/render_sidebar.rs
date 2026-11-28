@@ -118,7 +118,7 @@ impl ChordialApp {
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
-            .child(Self::traffic_lights())
+            .children(Self::traffic_lights())
             .child(center)
             .when(show_messages, |d| {
                 d.children(self.status_message.as_ref().map(|msg| {

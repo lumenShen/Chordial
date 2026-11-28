@@ -160,7 +160,7 @@ impl ChordialApp {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .text_ellipsis()
-                    .child(SharedString::from(title)),
+                    .child(title),
             )
             .child(
                 div()
@@ -168,7 +168,7 @@ impl ChordialApp {
                     .text_size(px(13.0))
                     .text_color(theme.text_dim)
                     .text_ellipsis()
-                    .child(SharedString::from(artist_line)),
+                    .child(artist_line),
             );
         if !album.is_empty() {
             info = info.child(
@@ -347,8 +347,7 @@ impl ChordialApp {
                     )),
             );
         } else {
-            for i in start..end {
-                let line = &preview[i];
+            for (i, line) in preview.iter().enumerate().take(end).skip(start) {
                 let active = current_idx == Some(i) && position > 0;
                 let (main, sub) = if line.text.is_empty() {
                     (line.translation.clone(), SharedString::default())

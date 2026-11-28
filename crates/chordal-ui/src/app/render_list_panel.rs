@@ -4,6 +4,13 @@
 
 use super::*;
 
+struct ListPanelContent {
+    tracks: Arc<Vec<Track>>,
+    list: QueueList,
+    title: String,
+    subtitle: String,
+}
+
 impl ChordialApp {
     pub(super) fn search_kind_label(&self) -> &'static str {
         match self.search_kind {
@@ -14,127 +21,138 @@ impl ChordialApp {
         }
     }
 
-    pub(super) fn render_list_panel(
-        &self,
-        width: Option<f32>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = Theme::get(cx).clone();
-        let weak = cx.entity().downgrade();
-        let phone = self.is_phone();
-
-        if self.view_tab == ViewTab::Search && self.search_kind != SearchKind::Track {
-            return self.render_collection_search_panel(width, &theme, cx);
-        }
-
-        let (tracks, list, title, subtitle): (Arc<Vec<Track>>, QueueList, String, String) =
-            match self.view_tab {
-                ViewTab::Search => {
-                    let visible: Arc<Vec<Track>> = match &self.source_route {
-                        Some(route) => {
-                            let mut cache = self.search_route_cache.borrow_mut();
-                            match cache.as_ref() {
-                                Some((cached_tracks, cached_route, visible))
-                                    if Arc::ptr_eq(cached_tracks, &self.search_tracks)
-                                        && cached_route == &self.source_route =>
-                                {
-                                    visible.clone()
-                                }
-                                _ => {
-                                    let visible = Arc::new(
-                                        self.search_tracks
-                                            .iter()
-                                            .filter(|track| &track.id.source == route)
-                                            .cloned()
-                                            .collect::<Vec<_>>(),
-                                    );
-                                    *cache = Some((
-                                        self.search_tracks.clone(),
-                                        self.source_route.clone(),
-                                        visible.clone(),
-                                    ));
-                                    visible
-                                }
+    fn list_panel_content(&self, phone: bool, cx: &Context<Self>) -> ListPanelContent {
+        match self.view_tab {
+            ViewTab::Search => {
+                let visible: Arc<Vec<Track>> = match &self.source_route {
+                    Some(route) => {
+                        let mut cache = self.search_route_cache.borrow_mut();
+                        match cache.as_ref() {
+                            Some((cached_tracks, cached_route, visible))
+                                if Arc::ptr_eq(cached_tracks, &self.search_tracks)
+                                    && cached_route == &self.source_route =>
+                            {
+                                visible.clone()
+                            }
+                            _ => {
+                                let visible = Arc::new(
+                                    self.search_tracks
+                                        .iter()
+                                        .filter(|track| &track.id.source == route)
+                                        .cloned()
+                                        .collect::<Vec<_>>(),
+                                );
+                                *cache = Some((
+                                    self.search_tracks.clone(),
+                                    self.source_route.clone(),
+                                    visible.clone(),
+                                ));
+                                visible
                             }
                         }
-                        None => self.search_tracks.clone(),
-                    };
-                    let route_label = self.source_route.as_ref().map(|id| {
-                        self.registry
-                            .snapshot()
-                            .into_iter()
-                            .find(|s| &s.info.id == id)
-                            .map(|s| s.info.display_name)
-                            .unwrap_or_else(|| id.0.clone())
-                    });
-                    let failed_count = self
-                        .search_reports
-                        .iter()
-                        .filter(|report| report.outcome.is_err())
-                        .count();
-                    let subtitle = if self.searching {
-                        "正在向已加载的音源请求…".to_string()
-                    } else if visible.is_empty() {
-                        if self.search_input.read(cx).content().trim().is_empty() {
-                            "输入关键词后回车搜索".to_string()
-                        } else {
-                            "没有找到结果".to_string()
-                        }
+                    }
+                    None => self.search_tracks.clone(),
+                };
+                let route_label = self.source_route.as_ref().map(|id| {
+                    self.registry
+                        .snapshot()
+                        .into_iter()
+                        .find(|s| &s.info.id == id)
+                        .map(|s| s.info.display_name)
+                        .unwrap_or_else(|| id.0.clone())
+                });
+                let failed_count = self
+                    .search_reports
+                    .iter()
+                    .filter(|report| report.outcome.is_err())
+                    .count();
+                let subtitle = if self.searching {
+                    "正在向已加载的音源请求…".to_string()
+                } else if visible.is_empty() {
+                    if self.search_input.read(cx).content().trim().is_empty() {
+                        "输入关键词后回车搜索".to_string()
                     } else {
-                        let mut s =
-                            format!("{} 项 · 聚合 {}ms", visible.len(), self.search_elapsed_ms);
-                        if let Some(route) = route_label {
-                            s.push_str(&format!(" · {route}"));
-                        }
-                        if failed_count > 0 {
-                            s.push_str(&format!(" · {failed_count} 个音源失败"));
-                        }
-                        s
-                    };
-                    (visible, QueueList::Search, "搜索".into(), subtitle)
+                        "没有找到结果".to_string()
+                    }
+                } else {
+                    let mut s = format!("{} 项 · 聚合 {}ms", visible.len(), self.search_elapsed_ms);
+                    if let Some(route) = route_label {
+                        s.push_str(&format!(" · {route}"));
+                    }
+                    if failed_count > 0 {
+                        s.push_str(&format!(" · {failed_count} 个音源失败"));
+                    }
+                    s
+                };
+                ListPanelContent {
+                    tracks: visible,
+                    list: QueueList::Search,
+                    title: "搜索".into(),
+                    subtitle,
                 }
-                ViewTab::Library => {
-                    let (tracks, list, title) = match self.library_filter {
-                        LibraryFilter::All => (
-                            self.library.clone(),
-                            QueueList::Library,
-                            "所有音乐".to_string(),
-                        ),
-                        LibraryFilter::Queue => {
-                            (self.queue.clone(), QueueList::Queue, "播放队列".to_string())
-                        }
-                    };
-                    let subtitle =
-                        if self.library_scanning && self.library_filter == LibraryFilter::All {
-                            "正在扫描本地库…".to_string()
-                        } else if phone && self.library_filter == LibraryFilter::Queue {
-                            format!("{} 首 · 拖动序号调整顺序", tracks.len())
+            }
+            ViewTab::Library => {
+                let (tracks, list, title) = match self.library_filter {
+                    LibraryFilter::All => (
+                        self.library.clone(),
+                        QueueList::Library,
+                        "所有音乐".to_string(),
+                    ),
+                    LibraryFilter::Queue => {
+                        (self.queue.clone(), QueueList::Queue, "播放队列".to_string())
+                    }
+                };
+                let subtitle = if self.library_scanning && self.library_filter == LibraryFilter::All
+                {
+                    "正在扫描本地库…".to_string()
+                } else if phone && self.library_filter == LibraryFilter::Queue {
+                    format!("{} 首 · 拖动序号调整顺序", tracks.len())
+                } else {
+                    format!("{} 首", tracks.len())
+                };
+                ListPanelContent {
+                    tracks,
+                    list,
+                    title,
+                    subtitle,
+                }
+            }
+            ViewTab::Collection => {
+                let view = self.collection.as_ref();
+                let tracks = view
+                    .map(|c| c.tracks.clone())
+                    .unwrap_or_else(|| Arc::new(Vec::new()));
+                let title = view
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| "集合".into());
+                let subtitle = view
+                    .map(|c| {
+                        if let Some(error) = &c.error {
+                            format!("加载失败：{error}")
                         } else {
-                            format!("{} 首", tracks.len())
-                        };
-                    (tracks, list, title, subtitle)
+                            c.subtitle.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "未选择集合".into());
+                ListPanelContent {
+                    tracks,
+                    list: QueueList::Collection,
+                    title,
+                    subtitle,
                 }
-                ViewTab::Collection => {
-                    let view = self.collection.as_ref();
-                    let tracks = view
-                        .map(|c| c.tracks.clone())
-                        .unwrap_or_else(|| Arc::new(Vec::new()));
-                    let title = view
-                        .map(|c| c.title.clone())
-                        .unwrap_or_else(|| "集合".into());
-                    let subtitle = view
-                        .map(|c| {
-                            if let Some(error) = &c.error {
-                                format!("加载失败：{error}")
-                            } else {
-                                c.subtitle.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| "未选择集合".into());
-                    (tracks, QueueList::Collection, title, subtitle)
-                }
-            };
+            }
+        }
+    }
 
+    fn render_list_actions(
+        &self,
+        theme: &Theme,
+        phone: bool,
+        list: QueueList,
+        has_tracks: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let weak = cx.entity().downgrade();
         let action_h = if phone { 40.0 } else { 26.0 };
         let mut actions = div().flex().items_center().gap(px(6.0));
         if self.view_tab == ViewTab::Collection {
@@ -200,10 +218,10 @@ impl ChordialApp {
                     }),
             );
         }
-        if !tracks.is_empty() {
+        if has_tracks {
             let weak = weak.clone();
             actions = actions.child(crate::widgets::icon_button(
-                &theme,
+                theme,
                 crate::icons::icon(crate::icons::Icon::Play, 13.0, theme.text_dim),
                 if phone { 40.0 } else { 28.0 },
                 "播放全部",
@@ -303,7 +321,7 @@ impl ChordialApp {
         if has_album && !phone {
             let weak = weak.clone();
             actions = actions.child(crate::widgets::icon_button(
-                &theme,
+                theme,
                 crate::icons::icon(crate::icons::Icon::Layers, 13.0, theme.text_dim),
                 28.0,
                 "当前专辑",
@@ -315,7 +333,7 @@ impl ChordialApp {
         if has_artist && !phone {
             let weak = weak.clone();
             actions = actions.child(crate::widgets::icon_button(
-                &theme,
+                theme,
                 crate::icons::icon(crate::icons::Icon::Note, 13.0, theme.text_dim),
                 28.0,
                 "当前歌手",
@@ -324,194 +342,226 @@ impl ChordialApp {
                 },
             ));
         }
+        actions
+    }
 
-        let body: AnyElement = if tracks.is_empty() {
-            let (icon, empty_title, hint) = match self.view_tab {
-                ViewTab::Search => {
-                    if self.searching {
-                        (
-                            crate::icons::Icon::Refresh,
-                            "正在搜索",
-                            "正在向已加载的音源请求结果",
-                        )
-                    } else if self.search_input.read(cx).content().trim().is_empty() {
-                        (
-                            crate::icons::Icon::Search,
-                            "搜索曲目",
-                            "输入歌名、歌手或专辑，回车搜索",
-                        )
-                    } else {
-                        (
-                            crate::icons::Icon::Alert,
-                            "没有找到结果",
-                            "换个关键词，或到全部音乐中查找",
-                        )
+    fn render_list_empty(
+        &self,
+        theme: &Theme,
+        phone: bool,
+        weak: &gpui::WeakEntity<ChordialApp>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (icon, empty_title, hint) = match self.view_tab {
+            ViewTab::Search => {
+                if self.searching {
+                    (
+                        crate::icons::Icon::Refresh,
+                        "正在搜索",
+                        "正在向已加载的音源请求结果",
+                    )
+                } else if self.search_input.read(cx).content().trim().is_empty() {
+                    (
+                        crate::icons::Icon::Search,
+                        "搜索曲目",
+                        "输入歌名、歌手或专辑，回车搜索",
+                    )
+                } else {
+                    (
+                        crate::icons::Icon::Alert,
+                        "没有找到结果",
+                        "换个关键词，或到全部音乐中查找",
+                    )
+                }
+            }
+            ViewTab::Library => {
+                if self.library_scanning && self.library_filter == LibraryFilter::All {
+                    (
+                        crate::icons::Icon::Refresh,
+                        "正在扫描本地库",
+                        "读取标签与同名歌词，请稍候",
+                    )
+                } else if self.library_filter == LibraryFilter::Queue {
+                    (
+                        crate::icons::Icon::Queue,
+                        "播放队列为空",
+                        "从搜索结果或全部音乐里点一首开始",
+                    )
+                } else {
+                    (
+                        crate::icons::Icon::Note,
+                        "本地库为空",
+                        "选择电脑上的音乐文件夹，或添加在线音源",
+                    )
+                }
+            }
+            ViewTab::Collection => {
+                let (title, hint) = match self.collection.as_ref() {
+                    Some(view) if view.loading => ("正在加载集合", "正在请求歌单/专辑/歌手信息"),
+                    Some(view) if view.error.is_some() => {
+                        ("集合加载失败", "确认音源已启用且服务可用，然后重试")
                     }
-                }
-                ViewTab::Library => {
-                    if self.library_scanning && self.library_filter == LibraryFilter::All {
-                        (
-                            crate::icons::Icon::Refresh,
-                            "正在扫描本地库",
-                            "读取标签与同名歌词，请稍候",
-                        )
-                    } else if self.library_filter == LibraryFilter::Queue {
-                        (
-                            crate::icons::Icon::Queue,
-                            "播放队列为空",
-                            "从搜索结果或全部音乐里点一首开始",
-                        )
-                    } else {
-                        (
-                            crate::icons::Icon::Note,
-                            "本地库为空",
-                            "选择电脑上的音乐文件夹，或添加在线音源",
-                        )
-                    }
-                }
-                ViewTab::Collection => {
-                    let (title, hint) = match self.collection.as_ref() {
-                        Some(view) if view.loading => {
-                            ("正在加载集合", "正在请求歌单/专辑/歌手信息")
-                        }
-                        Some(view) if view.error.is_some() => {
-                            ("集合加载失败", "确认音源已启用且服务可用，然后重试")
-                        }
-                        Some(_) => ("集合为空", "这个歌单/专辑暂时没有曲目"),
-                        None => ("未选择集合", "从侧栏歌单或曲目信息进入"),
-                    };
-                    (crate::icons::Icon::Layers, title, hint)
-                }
-            };
-            {
-                let mut empty = div()
+                    Some(_) => ("集合为空", "这个歌单/专辑暂时没有曲目"),
+                    None => ("未选择集合", "从侧栏歌单或曲目信息进入"),
+                };
+                (crate::icons::Icon::Layers, title, hint)
+            }
+        };
+        let mut empty = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(7.0))
+            .pb(px(40.0))
+            .child(crate::icons::icon(icon, 22.0, theme.text_faint))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(empty_title),
+            )
+            .child(
+                div()
+                    .max_w(px(280.0))
+                    .text_center()
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .text_color(theme.text_faint)
+                    .child(hint),
+            );
+        if self.view_tab == ViewTab::Library
+            && self.library_filter == LibraryFilter::All
+            && !self.library_scanning
+        {
+            let local_id = self
+                .source_configs
+                .iter()
+                .find(|source| source.is_local())
+                .map(|source| SourceId(source.id.clone()));
+            let target = local_id.clone();
+            let weak_choose = weak.clone();
+            empty = empty.child(
+                div()
                     .flex()
-                    .flex_col()
-                    .flex_1()
                     .items_center()
                     .justify_center()
-                    .gap(px(7.0))
-                    .pb(px(40.0))
-                    .child(crate::icons::icon(icon, 22.0, theme.text_faint))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(empty_title),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(280.0))
-                            .text_center()
-                            .text_size(px(11.0))
-                            .line_height(px(16.0))
-                            .text_color(theme.text_faint)
-                            .child(hint),
-                    );
-                if self.view_tab == ViewTab::Library
-                    && self.library_filter == LibraryFilter::All
-                    && !self.library_scanning
-                {
-                    let local_id = self
-                        .source_configs
-                        .iter()
-                        .find(|source| source.is_local())
-                        .map(|source| SourceId(source.id.clone()));
-                    let target = local_id.clone();
-                    let weak_choose = weak.clone();
-                    empty = empty.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(8.0))
-                            .mt(px(8.0))
-                            .child(crate::widgets::text_button_with_height(
-                                &theme,
-                                "选择音乐文件夹",
-                                true,
-                                if phone { 40.0 } else { 30.0 },
-                                move |_, _, cx| {
-                                    let _ = weak_choose.update(cx, |app, cx| {
-                                        if let Some(id) = target.clone() {
-                                            app.open_source_edit(id, cx);
-                                        } else {
-                                            app.open_new_source(cx);
-                                        }
-                                    });
-                                },
-                            ))
-                            .child({
-                                let weak_manage = weak.clone();
-                                crate::widgets::text_button_with_height(
-                                    &theme,
-                                    "管理音源",
-                                    false,
-                                    if phone { 40.0 } else { 30.0 },
-                                    move |_, _, cx| {
-                                        let _ = weak_manage.update(cx, |app, cx| {
-                                            app.open_source_manager(cx);
-                                        });
-                                    },
-                                )
-                            }),
-                    );
-                } else if self.view_tab == ViewTab::Library
-                    && self.library_filter == LibraryFilter::Queue
-                {
-                    let weak_search = weak.clone();
-                    empty = empty.child(div().mt(px(8.0)).child(
+                    .gap(px(8.0))
+                    .mt(px(8.0))
+                    .child(crate::widgets::text_button_with_height(
+                        theme,
+                        "选择音乐文件夹",
+                        true,
+                        if phone { 40.0 } else { 30.0 },
+                        move |_, _, cx| {
+                            if cfg!(target_os = "android") {
+                                // 手机端用系统目录选择器（SAF），选中的
+                                // 目录会通过 JNI 回到 app 并自动重扫。
+                                crate::pick_music_folder();
+                                return;
+                            }
+                            let _ = weak_choose.update(cx, |app, cx| {
+                                if let Some(id) = target.clone() {
+                                    app.open_source_edit(id, cx);
+                                } else {
+                                    app.open_new_source(cx);
+                                }
+                            });
+                        },
+                    ))
+                    .child({
+                        let weak_manage = weak.clone();
                         crate::widgets::text_button_with_height(
-                            &theme,
-                            "搜索歌曲",
-                            true,
-                            if phone { 40.0 } else { 30.0 },
-                            move |_, window, cx| {
-                                let _ = weak_search.update(cx, |app, cx| {
-                                    app.phone_page = PhonePage::Browse;
-                                    app.view_tab = ViewTab::Search;
-                                    app.source_route = None;
-                                    let input = app.search_input.clone();
-                                    cx.defer_in(window, move |_, window, cx| {
-                                        focus_input(&input, window, cx);
-                                    });
-                                    cx.notify();
-                                });
-                            },
-                        ),
-                    ));
-                } else if self.view_tab == ViewTab::Collection
-                    && self
-                        .collection
-                        .as_ref()
-                        .is_some_and(|view| view.error.is_some())
-                {
-                    let retry = self
-                        .collection
-                        .as_ref()
-                        .map(|view| (view.id.clone(), view.title.clone()));
-                    let weak_retry = weak.clone();
-                    empty = empty.child(div().mt(px(8.0)).child(
-                        crate::widgets::text_button_with_height(
-                            &theme,
-                            "重试",
-                            true,
+                            theme,
+                            "管理音源",
+                            false,
                             if phone { 40.0 } else { 30.0 },
                             move |_, _, cx| {
-                                let _ = weak_retry.update(cx, |app, cx| {
-                                    if let Some((id, title)) = &retry {
-                                        app.open_collection(id.clone(), title.clone(), cx);
-                                    }
+                                let _ = weak_manage.update(cx, |app, cx| {
+                                    app.open_source_manager(cx);
                                 });
                             },
-                        ),
-                    ));
-                }
-                empty.into_any_element()
-            }
+                        )
+                    }),
+            );
+        } else if self.view_tab == ViewTab::Library && self.library_filter == LibraryFilter::Queue {
+            let weak_search = weak.clone();
+            empty = empty.child(
+                div()
+                    .mt(px(8.0))
+                    .child(crate::widgets::text_button_with_height(
+                        theme,
+                        "搜索歌曲",
+                        true,
+                        if phone { 40.0 } else { 30.0 },
+                        move |_, window, cx| {
+                            let _ = weak_search.update(cx, |app, cx| {
+                                app.phone_page = PhonePage::Browse;
+                                app.view_tab = ViewTab::Search;
+                                app.source_route = None;
+                                let input = app.search_input.clone();
+                                cx.defer_in(window, move |_, window, cx| {
+                                    focus_input(&input, window, cx);
+                                });
+                                cx.notify();
+                            });
+                        },
+                    )),
+            );
+        } else if self.view_tab == ViewTab::Collection
+            && self
+                .collection
+                .as_ref()
+                .is_some_and(|view| view.error.is_some())
+        {
+            let retry = self
+                .collection
+                .as_ref()
+                .map(|view| (view.id.clone(), view.title.clone()));
+            let weak_retry = weak.clone();
+            empty = empty.child(
+                div()
+                    .mt(px(8.0))
+                    .child(crate::widgets::text_button_with_height(
+                        theme,
+                        "重试",
+                        true,
+                        if phone { 40.0 } else { 30.0 },
+                        move |_, _, cx| {
+                            let _ = weak_retry.update(cx, |app, cx| {
+                                if let Some((id, title)) = &retry {
+                                    app.open_collection(id.clone(), title.clone(), cx);
+                                }
+                            });
+                        },
+                    )),
+            );
+        }
+        empty.into_any_element()
+    }
+
+    pub(super) fn render_list_panel(
+        &self,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let weak = cx.entity().downgrade();
+        let phone = self.is_phone();
+
+        if self.view_tab == ViewTab::Search && self.search_kind != SearchKind::Track {
+            return self.render_collection_search_panel(width, &theme, cx);
+        }
+
+        let content = self.list_panel_content(phone, cx);
+        let actions =
+            self.render_list_actions(&theme, phone, content.list, !content.tracks.is_empty(), cx);
+        let body: AnyElement = if content.tracks.is_empty() {
+            self.render_list_empty(&theme, phone, &weak, cx)
         } else {
-            self.render_track_table(&theme, tracks, list, cx)
+            self.render_track_table(&theme, content.tracks, content.list, cx)
         };
 
         let failed_search_count = self
@@ -523,13 +573,18 @@ impl ChordialApp {
         let header = if phone {
             self.render_phone_pane_header(
                 &theme,
-                title,
-                subtitle,
+                content.title,
+                content.subtitle,
                 Some(actions.into_any_element()),
                 cx,
             )
         } else {
-            self.render_pane_header(&theme, title, subtitle, Some(actions.into_any_element()))
+            self.render_pane_header(
+                &theme,
+                content.title,
+                content.subtitle,
+                Some(actions.into_any_element()),
+            )
         };
 
         div()
@@ -599,7 +654,10 @@ impl ChordialApp {
             )
             // 播放队列是操作面板，不需要再占一行搜索框。
             .when(
-                self.view_tab != ViewTab::Collection
+                // 移动端按 Salt Player 的做法：曲库页不常驻搜索框，搜索
+                // 入口在顶栏，进入「搜索」分区后才显示输入框。
+                (self.view_tab == ViewTab::Search || !crate::MOBILE_SHELL)
+                    && self.view_tab != ViewTab::Collection
                     && !(self.view_tab == ViewTab::Library
                         && self.library_filter == LibraryFilter::Queue),
                 |d| {
@@ -615,7 +673,14 @@ impl ChordialApp {
             .child(
                 div()
                     .h(px(if phone {
-                        92.0
+                        // mini player 是贴底的绝对定位条，列表尾部留出它的
+                        // 高度 + 手势条安全区，最后一首才不会被挡住。
+                        let safe = crate::responsive::SafeArea::current();
+                        if self.current_track.is_some() {
+                            60.0 + safe.bottom + 8.0
+                        } else {
+                            safe.bottom + 12.0
+                        }
                     } else {
                         crate::theme::size::DOCK + crate::theme::size::DOCK_BOTTOM + 14.0
                     }))

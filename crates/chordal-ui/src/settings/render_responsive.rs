@@ -118,6 +118,7 @@ impl SettingsView {
         let nav = self.render_phone_nav(theme, weak);
         let content = self.render_content(theme, weak, cx, None, 16.0);
 
+        let safe = crate::responsive::SafeArea::current();
         div()
             .id("settings-overlay")
             .absolute()
@@ -128,6 +129,9 @@ impl SettingsView {
             // 窄窗设置铺满窗口，也必须阻断底层主界面的命中。
             .occlude()
             .bg(theme.surface)
+            // 沉浸式：底色铺满，内容避开状态栏 / 手势条。
+            .pt(px(safe.top))
+            .pb(px(safe.bottom))
             .flex()
             .flex_col()
             .overflow_hidden()

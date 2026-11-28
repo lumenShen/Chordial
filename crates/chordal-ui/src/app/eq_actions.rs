@@ -12,7 +12,7 @@ impl ChordialApp {
         self.dock_menu = None;
         self.track_menu = None;
         let now = Instant::now();
-        self.motion.eq_enter = Some(self.motion_tuning.spring(
+        self.motion.eq_enter = Some(current_tuning(cx).spring(
             Duration::from_millis(240),
             0.0,
             1.0,

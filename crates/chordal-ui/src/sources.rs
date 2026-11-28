@@ -47,7 +47,6 @@ pub struct SourceTypeDescriptor {
     pub create_config: fn(String, u8) -> SourceInstanceConfig,
     pub normalize: fn(&mut SourceInstanceConfig) -> bool,
     pub summary: fn(&SourceInstanceConfig) -> String,
-    pub decode_session: Option<fn(&SourceInstanceConfig) -> Option<String>>,
     pub encode_session: Option<fn(&mut SourceInstanceConfig, Option<String>) -> bool>,
     pub build: fn(&SourceInstanceConfig, Arc<ObjectCache>) -> CoreResult<BuiltSource>,
 }
@@ -63,7 +62,6 @@ pub const SOURCE_TYPE_DESCRIPTORS: &[SourceTypeDescriptor] = &[
         create_config: default_local_config,
         normalize: normalize_local_config,
         summary: local_summary,
-        decode_session: None,
         encode_session: None,
         build: build_local,
     },
@@ -77,7 +75,6 @@ pub const SOURCE_TYPE_DESCRIPTORS: &[SourceTypeDescriptor] = &[
         create_config: default_netease_config,
         normalize: normalize_netease_config,
         summary: netease_summary,
-        decode_session: Some(decode_netease_session),
         encode_session: Some(encode_netease_session),
         build: build_netease,
     },
@@ -103,15 +100,6 @@ impl SourceInstanceConfig {
         source_type_descriptor(&self.source_type)
             .map(|descriptor| (descriptor.summary)(self))
             .unwrap_or_else(|| self.source_type.clone())
-    }
-
-    pub fn session_cookie(&self) -> Option<String> {
-        if let Some(decode) =
-            source_type_descriptor(&self.source_type).and_then(|d| d.decode_session)
-        {
-            return decode(self);
-        }
-        generic_session_cookie(&self.session)
     }
 
     pub fn set_session_cookie(&mut self, cookie: Option<String>) -> bool {
@@ -232,15 +220,6 @@ fn set_generic_session_cookie(
     }
 }
 
-fn decode_netease_session(config: &SourceInstanceConfig) -> Option<String> {
-    generic_session_cookie(&config.session).or_else(|| {
-        config
-            .netease
-            .as_ref()
-            .and_then(|config| config.cookie.clone())
-    })
-}
-
 fn encode_netease_session(config: &mut SourceInstanceConfig, cookie: Option<String>) -> bool {
     let typed_changed = config
         .netease
@@ -293,10 +272,7 @@ fn build_netease(
     cache: Arc<ObjectCache>,
 ) -> CoreResult<BuiltSource> {
     let id = SourceId::new(config.id.clone());
-    let netease_config = config
-        .netease
-        .clone()
-        .unwrap_or_else(NeteaseConfig::default);
+    let netease_config = config.netease.clone().unwrap_or_default();
     let netease =
         NeteaseSource::new_with_cache(id, netease_config, config.name.clone(), Some(cache));
     let mut info = netease.info().clone();
@@ -319,9 +295,9 @@ mod tests {
     fn source_type_ids_are_unique_and_described() {
         let mut ids = std::collections::HashSet::new();
         for descriptor in SOURCE_TYPE_DESCRIPTORS {
-            assert!(descriptor.source_type.len() > 0);
-            assert!(descriptor.display_name.len() > 0);
-            assert!(descriptor.description.len() > 0);
+            assert!(!descriptor.source_type.is_empty());
+            assert!(!descriptor.display_name.is_empty());
+            assert!(!descriptor.description.is_empty());
             assert!(ids.insert(descriptor.source_type));
         }
     }
@@ -380,12 +356,13 @@ mod tests {
 
     #[test]
     fn legacy_cookie_migrates_to_instance_session() {
-        let mut netease = NeteaseConfig::default();
-        netease.cookie = Some("test-cookie".into());
+        let netease = NeteaseConfig {
+            cookie: Some("test-cookie".into()),
+            ..Default::default()
+        };
         let mut config = SourceInstanceConfig::netease("netease", "网易云音乐", netease);
 
         assert!(config.normalize());
-        assert_eq!(config.session_cookie().as_deref(), Some("test-cookie"));
         assert_eq!(
             config.session.get("cookie"),
             Some(&serde_json::Value::String("test-cookie".into()))
@@ -393,7 +370,7 @@ mod tests {
         assert!(!config.normalize());
 
         assert!(config.set_session_cookie(None));
-        assert_eq!(config.session_cookie(), None);
+        assert!(!config.session.contains_key("cookie"));
         assert!(config.netease.as_ref().unwrap().cookie.is_none());
         assert!(!config.set_session_cookie(None));
     }
@@ -420,6 +397,9 @@ mod tests {
         assert_eq!(unknown.category_label(), "扩展音源");
         assert_eq!(unknown.summary(), "unknown");
         assert!(unknown.set_session_cookie(Some("future-cookie".into())));
-        assert_eq!(unknown.session_cookie().as_deref(), Some("future-cookie"));
+        assert_eq!(
+            unknown.session.get("cookie"),
+            Some(&serde_json::Value::String("future-cookie".into()))
+        );
     }
 }

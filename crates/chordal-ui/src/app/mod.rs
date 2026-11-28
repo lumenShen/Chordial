@@ -54,18 +54,15 @@ use crate::layout_morph::{
     DOCK_PLAY_BTN, DOCK_TIMELINE_H, DOCK_TITLE_SIZE, DOCK_TRACK_PAD_X, DOCK_TRANSPORT_BTN,
     DOCK_TRANSPORT_GAP, DOCK_TRANSPORT_PAD_X, DOCK_UPPER_GAP, INFO_ACTION_GAP, INFO_LINE_RATIO,
     STAGE_PROGRESS_H, STAGE_VOLUME_H, StageGeometry, StageMode, StageRect, amll_info_height,
-    compact_content_w, compact_cover_size, dock_rect, immersive_geometry,
-    immersive_lyric_font_size, immersive_lyric_padding, info_action_side, info_text_width,
-    stable_lyric_pad, stage_bottom_rect, stage_button_size, stage_volume_visible, wide_column_x,
-    wide_cover_size, wide_cover_top,
+    dock_rect, immersive_lyric_font_size, immersive_lyric_padding, info_action_side,
+    info_text_width, stable_lyric_pad, stage_bottom_rect, stage_button_size, stage_volume_visible,
 };
 use crate::lyrics::{cover_url, decode_data_url_image, fetch_cover_blocking, to_amll_lyrics};
 use crate::main_state::Globals;
-use crate::motion::{MotionSystem, MotionTuning, ramp};
+use crate::motion::{MotionSystem, MotionTuning, current_tuning, ramp};
 use crate::phone_gesture::{EdgeSwipe, SheetPage, SheetSwipe, SwipeOutcome};
-use crate::player_page::{PortraitPage, Transition};
 use crate::playlists::PlaylistStore;
-use crate::responsive::{MIN_WIDE_SPLIT_W, ViewportClass};
+use crate::responsive::ViewportClass;
 use crate::settings::{SettingsAction, SettingsRuntime, SettingsView};
 use crate::sheet_drag::{SheetDrag, SheetDragOutcome};
 use crate::stage_chrome::StageChromeVisual;
@@ -78,6 +75,7 @@ mod account;
 mod animations;
 mod eq_actions;
 mod feed_ops;
+mod immersive_layout;
 mod lifecycle;
 mod media;
 mod navigation;
@@ -104,7 +102,9 @@ mod source_ops;
 mod stage_measure;
 mod types;
 
-use stage_measure::{MeasurePart, StageMeasurements, StageRequest};
+use stage_measure::{
+    MeasurePart, SharedStageContent, SourceStageTransition, StageMeasurements, StageRequest,
+};
 
 /// 线性混合两个颜色（RGB + alpha）；用于 Dock↔沉浸页收尾阶段的
 /// 背景/文字配色过渡（黑底白字 → Dock 的玻璃底与主题文字）。
@@ -190,14 +190,14 @@ pub struct ChordialApp {
     /// 本地 + 订阅歌单存储（`playlists.json`）。
     pub(crate) playlists: PlaylistStore,
     /// 主内容区整页视图；None = 曲库/搜索/集合。
-    pub(crate) page: Option<MainPage>,
+    page: Option<MainPage>,
     /// 每个账号源实例的用户歌单（源页面按需加载）。
     pub(crate) source_user_playlists: HashMap<SourceId, Arc<Vec<CollectionSummary>>>,
     pub(crate) source_user_playlists_loading: HashSet<SourceId>,
     /// 每个账号源的推荐流快照（每日推荐 / 私人 FM / 推荐歌单 / 私人雷达）。
-    pub(crate) source_feeds: HashMap<SourceId, SourceFeedState>,
+    source_feeds: HashMap<SourceId, SourceFeedState>,
     /// 从推荐入口卡片点开的详情（在源页面内展开，非独立路由）。
-    pub(crate) source_feed_detail: Option<SourceFeedDetail>,
+    source_feed_detail: Option<SourceFeedDetail>,
     /// 歌单页重命名输入框。
     source_playlist_rename_input: Entity<InputState>,
     source_playlist_rename_view: Entity<InputView>,
@@ -205,7 +205,7 @@ pub struct ChordialApp {
     pub(crate) source_delete_confirm: Option<SourceId>,
     pub(crate) playlist_delete_confirm: Option<chordal_core::playlist::PlaylistId>,
     /// 歌单页行缓存（playlist 更新代数, registry version, 本地库指针）。
-    pub(crate) playlist_page_cache: RefCell<Option<PlaylistPageCache>>,
+    playlist_page_cache: RefCell<Option<PlaylistPageCache>>,
     /// 平滑滚动开关（配置项，默认 false）。EQ 页面等子模块也读取它。
     pub(crate) smooth_scroll: bool,
     /// 动态歌词整行扫光的渐变带宽度（em）；设置 → 播放可调。
@@ -221,14 +221,6 @@ pub struct ChordialApp {
     settings_gen: u64,
     /// 新版设置中心（独立实体，见 `settings.rs`）。
     settings_view: Entity<SettingsView>,
-    settings_cache_view: Entity<InputView>,
-    settings_download_view: Entity<InputView>,
-    settings_audio_low_inputs: [Entity<InputState>; 5],
-    settings_audio_low_views: [Entity<InputView>; 5],
-    settings_audio_high_inputs: [Entity<InputState>; 5],
-    settings_audio_high_views: [Entity<InputView>; 5],
-    settings_audio_control_inputs: [Entity<InputState>; 5],
-    settings_audio_control_views: [Entity<InputView>; 5],
     /// 音源管理二级编辑页的输入框。
     source_edit_name_input: Entity<InputState>,
     source_edit_name_view: Entity<InputView>,
@@ -343,7 +335,7 @@ pub struct ChordialApp {
     /// 曲目行右键 / 「⋮」菜单。
     track_menu: Option<TrackMenuState>,
     /// “添加到歌单”选择浮层。
-    pub(crate) playlist_picker: Option<PlaylistPickerState>,
+    playlist_picker: Option<PlaylistPickerState>,
     /// 底部 Dock 的队列概览 / 更多操作。None = 关闭。
     dock_menu: Option<DockMenu>,
     /// 多选模式；None = 普通浏览。
@@ -374,8 +366,9 @@ pub struct ChordialApp {
     /// 共享元素只在切换时测量真实布局；缓存按视口与样式状态失效。
     stage_measurements: StageMeasurements,
     stage_request: Option<StageRequest>,
-    /// 用户手感设置的进程内缓存；改动只影响此后新建的动画。
-    motion_tuning: MotionTuning,
+    source_stage_transition: Option<SourceStageTransition>,
+    /// 共享舞台在路由开始时冻结的曲目内容，避免几何与实时切歌互相抢拍。
+    shared_stage_content: Option<Arc<SharedStageContent>>,
 
     // ---- 沉浸层控件动画（AMLL MediaButton / VolumeControl 等价） ----
     /// 进入沉浸页的时刻：所有 MediaButton 播放 pressed 回弹，上一首/下一首
@@ -397,22 +390,18 @@ pub struct ChordialApp {
     /// 诊断：持续请求动画帧（CHORDIAL_BENCH_ANIM=1），用于 300Hz 压测。
     bench_anim: bool,
 
-    // ---- 竖屏播放页 / 沉浸层子页面 ----
+    // ---- 沉浸层视图路由 ----
     /// true = 强制竖屏布局（即使窗口是横向）；false = 按窗口宽高自动选择。
     pub(crate) force_portrait: bool,
-    portrait_page: PortraitPage,
-    portrait_transition: Option<Transition>,
+    /// 当前视图切换的内容过渡；几何过渡仍由 StageSpring / Dock 进度负责。
+    stage_transition: Option<immersive_layout::StageViewTransition>,
     portrait_toast: Option<(String, Instant)>,
     /// 底部「更多」抽屉：打开状态、当前二级页；显隐进度走 `motion.drawer`。
     /// 布局 1 / 布局 2 共用同一只抽屉与同一组入口。
     drawer_open: bool,
     drawer_page: DrawerPage,
-    /// 宽屏沉浸层里用户主动关闭歌词的状态；无歌词或关闭歌词时使用布局 2。
-    wide_lyrics_hidden: bool,
-    /// 布局 2（竖屏 / 窄窗 / 强制竖屏）里用户打开的全屏歌词。
-    /// 默认关闭（显示封面播放页）；窗口支持布局 1 时该状态不参与渲染。
-    compact_lyrics_open: bool,
     /// 沉浸页右下角选择器的当前视图；歌词 / 队列 / 音频详情共用右侧内容区。
+    /// 这是沉浸内部唯一的用户意图状态，布局与歌词可见性均由它派生。
     stage_view: StageView,
     /// 右下角视图选择器是否展开。
     stage_view_menu_open: bool,
@@ -442,8 +431,6 @@ pub struct ChordialApp {
     now_scroll: gpui::ScrollHandle,
     /// 搜索路由过滤结果缓存：避免每帧对搜索结果做 O(n) 克隆。
     search_route_cache: RefCell<Option<(Arc<Vec<Track>>, Option<SourceId>, Arc<Vec<Track>>)>>,
-    /// 按音源聚合的搜索结果计数：原实现每个音源都全量扫一遍 search_tracks。
-    search_source_counts: RefCell<Option<(usize, HashMap<SourceId, usize>)>>,
     /// 集合搜索的按源过滤缓存（与 `search_route_cache` 同理）。
     collection_route_cache: RefCell<
         Option<(
@@ -525,8 +512,9 @@ fn immersive_lyric_style(width: f32, height: f32, sweep_fade_em: f32) -> LyricTe
     let font = immersive_lyric_font_size(width, height);
     let vertical = width < height;
     LyricTextStyle {
-        // 字体栈的 Windows 端是 Segoe UI。
-        font_family: "Segoe UI".into(),
+        // 用平台系统字体：Windows 是 Segoe UI，Android 是 Roboto，
+        // 避免硬编码桌面字体名在移动端触发字体解析失败。
+        font_family: ".SystemUIFont".into(),
         font_weight: gpui::FontWeight::SEMIBOLD,
         base_font_size: font,
         line_height_ratio: 1.2,
@@ -558,24 +546,6 @@ impl ChordialApp {
     const DOCK_EXPAND_MS: f32 = 320.0;
     /// 全屏→Dock 收起：接近临界的阻尼由预设控制，这里只给基准时长。
     const COLLAPSE_MS: f32 = 320.0;
-
-    // ---------- 播放 ----------
-
-    // ---------- 设置 / 下载 ----------
-
-    // ---------- 渲染 ----------
-
-    // ================= 布局断点 =================
-
-    // ================= 面板标题 =================
-
-    // ================= 中间：曲目板 =================
-
-    // ================= 右侧：正在播放 =================
-
-    // ================= 设置面板 =================
-
-    // ================= 底部悬浮 Dock =================
 }
 
 impl Render for ChordialApp {
@@ -589,12 +559,18 @@ impl Render for ChordialApp {
             cx.drop_image(image, Some(window));
         }
         let viewport = window.viewport_size();
-        self.viewport_width = f32::from(viewport.width);
-        self.viewport_height = f32::from(viewport.height);
+        let width = f32::from(viewport.width);
+        let height = f32::from(viewport.height);
+        let size_changed = width != self.viewport_width || height != self.viewport_height;
+        self.viewport_width = width;
+        self.viewport_height = height;
         // 断点迁移必须在任何页面渲染之前：它会收敛手机页/抽屉/歌词背景，
         // 避免布局切换的第一帧出现“桌面根节点 + 手机内容”的混合态。
         let class = ViewportClass::of(self.viewport_width);
         self.handle_viewport_class_change(class, cx);
+        if size_changed {
+            self.apply_lyric_presentation(cx);
+        }
         self.prepare_stage_transition(now, cx);
         self.cleanup_finished_animations(now, cx);
         // 跟随显示器刷新率驱动动画：300Hz 屏即 ~300fps，60Hz 屏即 60fps。
@@ -616,7 +592,11 @@ impl Render for ChordialApp {
             // 不叠黑层。进度条在闲置态也保留，因此遮罩不随 chrome 归零，
             // 否则歌词会直接压到进度条上。
             let bottom_mask = if self.compact_lyrics_visible(cx) {
-                render_stage::compact_lyric_bottom_mask(width, height)
+                render_stage::compact_lyric_bottom_mask_in(
+                    width,
+                    height,
+                    crate::responsive::SafeArea::current(),
+                )
             } else {
                 -1.0
             };
@@ -768,66 +748,13 @@ impl Drop for ChordialApp {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let value = bytes as f64;
-    if value >= GIB {
-        format!("{:.2} GB", value / GIB)
-    } else if value >= MIB {
-        format!("{:.1} MB", value / MIB)
-    } else if value >= KIB {
-        format!("{:.0} KB", value / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-/// 解析频段输入：`4000`、`4k`、`10 kHz`、`10,000` 都接受。
-fn parse_hz_input(raw: &str) -> Option<f32> {
-    let text: String = raw
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',' && *c != '_')
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if text.is_empty() {
-        return None;
-    }
-    let (number, scale) = if let Some(v) = text.strip_suffix("khz") {
-        (v, 1_000.0)
-    } else if let Some(v) = text.strip_suffix('k') {
-        (v, 1_000.0)
-    } else if let Some(v) = text.strip_suffix("hz") {
-        (v, 1.0)
-    } else {
-        (text.as_str(), 1.0)
-    };
-    number
-        .parse::<f32>()
-        .ok()
-        .map(|v| v * scale)
-        .filter(|v| v.is_finite() && *v > 0.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ChordialApp, LibraryFilter, PhonePage, TrackRowText, ViewTab, parse_hz_input,
-        phone_default_page, track_cover_key,
+        ChordialApp, LibraryFilter, PhonePage, TrackRowText, ViewTab, phone_default_page,
+        track_cover_key,
     };
     use chordal_core::model::{AlbumRef, SourceId, Track, TrackId, TrackOrigin};
-
-    #[test]
-    fn parses_common_hz_inputs() {
-        assert_eq!(parse_hz_input("4000"), Some(4_000.0));
-        assert_eq!(parse_hz_input(" 10 kHz "), Some(10_000.0));
-        assert_eq!(parse_hz_input("4k"), Some(4_000.0));
-        assert_eq!(parse_hz_input("22,050"), Some(22_050.0));
-        assert_eq!(parse_hz_input("10000hz"), Some(10_000.0));
-        assert_eq!(parse_hz_input(""), None);
-        assert_eq!(parse_hz_input("abc"), None);
-    }
 
     fn track_with_cover(cover: Option<&str>, source: &str) -> Track {
         Track::new(

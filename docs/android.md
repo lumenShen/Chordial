@@ -133,7 +133,56 @@ adb exec-out screencap -p > shot.png
 > gpui 渲染在一个 `SurfaceView` 里，`uiautomator dump` 拿不到控件树；
 > 交互调试用截图 + `adb shell input tap/swipe`。
 
-## 4. 存储与路径
+## 4. 手机 / 平板布局
+
+移动端不复用桌面三栏，而是独立的**移动壳**（排布参考 Salt Player 12.6）：
+宽度只决定「手机单列」还是「平板双栏」。
+
+| 条件 | 排布 |
+| --- | --- |
+| 宽度 < 720dp | 手机单列：顶部 app bar（菜单 / 分区标题 / 搜索）+ 列表 + 贴底 mini player |
+| 宽度 ≥ 720dp | 平板：左侧常驻浮卡抽屉 + 右侧内容区（标题 + 搜索） |
+| 平板横屏的播放页 | 左右分栏：左列封面与控件，右列歌词 |
+
+- **一级导航由抽屉承担**：所有音乐 / 搜索 / 正在播放 / 音源 / 我的歌单 /
+  设置 / 均衡器 / 睡眠定时。手机不再有底部分页；平板上抽屉常驻，顶栏
+  去掉汉堡按钮。
+- **曲目行**：44dp 封面 + 标题 15px / 「艺术家 · 专辑」12px；移动端不画
+  桌面表格头与时长列，队列保留序号拖拽把手。
+- **播放页**：曲名/艺人在左上，`⋯` 在右上，大封面、细进度条、传输控件；
+  桌面专有的「全屏」与「视图选择器」不渲染，音量滑条交给系统音量键，
+  封面上方那份重复的曲名/艺人也不再显示。
+- **抽屉**：左侧浮卡（12dp 边距、20dp 圆角、彩色图标底片），手机上滑入
+  并带遮罩，平板上常驻无遮罩。
+- **桌面装饰全部关闭**：红绿灯、窗口拖动热区、8 个 resize 手柄、表格头。
+
+### 沉浸式与安全区
+
+`MainActivity` 用 `WindowCompat.setDecorFitsSystemWindows(window, false)`，
+状态栏/导航栏透明并关闭系统栏对比度强制，内容铺满整屏。安全区由 Kotlin
+在 `WindowInsets` 变化时推给 Rust：
+
+```text
+WindowInsets ──► NativeBridge.setSafeArea(top, bottom, left, right)   // 单位 dp
+             ──► gpui::android::bridge::safe_area()
+             ──► chordal_ui::responsive::SafeArea
+```
+
+各层只给**内容**加内边距，底色继续铺到屏幕边缘：
+
+| 位置 | 使用的安全区 |
+| --- | --- |
+| app bar / 抽屉 / 播放页标题 | `top`（状态栏 + 刘海） |
+| mini player / 设置页 / 均衡器底部导航 | `bottom`（手势条） |
+| 键盘弹出 | Kotlin 仍用根视图 bottom padding 挤压 Surface（gpui 按新高度重排）；此时 `bottom` 安全区归零，避免重复留白 |
+
+主题切换时 `MainActivity.setSystemBarsDark` 同步状态栏/导航栏图标深浅，
+深色主题配浅色图标。
+
+触屏没有 hover：gpui 在 `ACTION_UP` 之后把指针移到窗口外，避免按钮
+一直保持悬停底色。
+
+## 5. 存储与路径
 
 Android 没有 XDG 目录，`dirs` 会全部返回 `None`。`MainActivity` 在
 `NativeBridge.start` 之前调用 `setStorageDirs(filesDir, cacheDir)`，Rust 侧写入
@@ -147,6 +196,26 @@ Android 没有 XDG 目录，`dirs` 会全部返回 `None`。`MainActivity` 在
 | `CHORDIAL_DOWNLOAD_DIR` | `files/downloads/` | 下载落盘 |
 | `CHORDIAL_CACHE_DIR` | `cache/chordial/objects/` | 封面/歌词/直链对象缓存 |
 
+### 在线源（网易云）
+
+Android 上没有 api-enhanced 的 Node 预编译包，**托管安装不可用**，只能连接
+一台外部 api-enhanced：
+
+- 模拟器：宿主机服务在 `http://10.0.2.2:3000`（`10.0.2.2` 是模拟器到宿主
+  loopback 的别名）；
+- 真机：填宿主机的局域网地址，例如 `http://192.168.1.10:3000`。
+
+在「音源 → 网易云音乐 → 编辑」里修改服务地址即可。若地址不可达，启动预热
+只写日志、不弹全局错误，也不会把源永久钉在失败态；服务恢复后下一次请求会
+重新探测。
+
+### 选择音乐目录
+
+空库页的「选择音乐文件夹」在 Android 上打开系统 SAF 目录选择器；选中的
+内部存储子目录（如 `Download/ChordialMusic`）会映射成文件系统路径、加入
+本地源并立即重扫，同时写入 `config.json`。受 Android 隐私限制，`Download`
+根目录、`Android/data` 等不能直接授权，请选择其下的子目录。
+
 往模拟器里塞几首歌：
 
 ```bash
@@ -157,7 +226,7 @@ adb shell run-as com.chordial.app cp /sdcard/Download/song.flac files/music/
 
 `files/` 是应用私有目录，`run-as` 无需 root 即可读写与查看日志。
 
-## 5. 排障
+## 6. 排障
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
@@ -168,32 +237,51 @@ adb shell run-as com.chordial.app cp /sdcard/Download/song.flac files/music/
 | `NoSupportedDeviceFound` | 设备是 Vulkan 1.3、扩展已提升为核心但未枚举；已由 `vendor/blade-graphics` 补丁处理。若仍失败，确认用的是 `-gpu host` |
 | `Unable to load cmd_begin_rendering_khr` | Vulkan 1.3 只导出核心 `vkCmdBeginRendering`；已由 Blade 补丁分派核心入口 |
 | `Unable to load wait_semaphores_khr` | 同上，`vkWaitSemaphores` 已提升为核心 1.2 |
-| 字体解析 panic（`.SystemUIFont`） | fontdb 不扫描 Android 系统字体；`vendor/gpui` 已手动加载 `/system/fonts` |
+| 字体解析 panic（`.SystemUIFont` / 显式桌面字体） | fontdb 不扫描 Android 系统字体；gpui 已加载 `/system/fonts` 并把 Roboto 放进回退栈 |
+| 后台切回时 SIGABRT（atlas 越界 / RefCell 重借） | Surface 重建时 atlas 被一起销毁但文本缓存仍引用旧 tile；gpui 已改为窗口级复用 atlas |
+| 软键盘不弹出 | gpui 用 `input_handler` 采样焦点；Kotlin 用 `WindowInsetsController.show(ime)`，两者都已接入 |
 | 界面能显示但点击无反应 | 触摸坐标需扣除 SurfaceView 的窗口偏移并除以 density；见 `MainActivity.onTouchEvent` 与 gpui `on_touch` |
+| 设置/音源目录重启后丢失 | `JsonWriter` 防抖超时分支漏了 flush（跨平台 bug）；已在 `storage.rs` 修复 |
 | `Cannot find AVD system path` | AVD `config.ini` 的 `image.sysdir.1` 不要带 `Sdk\` 前缀；或显式设 `ANDROID_SDK_ROOT` |
 | APK 体积异常（如 611 MB） | 上一次大 `.so` 留在增量 APK 里的稀疏空洞；删掉 `app-debug.apk` 重新打包 |
 | 安装很慢 | debug `.so` 带完整调试符号；Gradle 任务会自动 `llvm-strip --strip-debug`（约 53 MB） |
+| 顶栏被状态栏盖住 | `setSafeArea` 没收到 insets（监听器被覆盖）；`adb shell dumpsys window | grep -i inset` 对照。安全区为 0 时所有移动壳会贴边 |
+| 状态栏图标看不清 | 主题切换后没有同步 `setSystemBarsDark`；深色主题必须用浅色图标 |
+| 点过的按钮一直亮着 | 触屏 hover 残留；gpui 在 `ACTION_UP` 后把指针移出窗口（`clear_touch_hover`） |
+| 平板横屏播放页没有歌词列 | 只有 `viewport_width > viewport_height * 1.05` 且正在播放页才启用分栏；竖屏/手机保持单列 |
+| 每次启动都崩在 `ERROR_SURFACE_LOST_KHR`（`blade surface.rs` acquire_frame） | 反复 `wm size` / 旋转 / force-stop 后模拟器的 Vulkan WSI 会失效，属于模拟器 GPU 状态问题；`adb reboot` 后恢复。不是应用逻辑错误 |
+| 点了按钮后一直有悬停底色 | 触屏没有 hover；gpui 在 `ACTION_UP` 后把指针移出窗口（`clear_touch_hover`） |
 
-## 6. 已验证状态
+## 7. 已验证状态
 
-在 `chordial_api35`（x86_64 / API 35 / `-gpu host`）上验证：
+在 `chordial_api35`（x86_64 / API 35 / `-gpu host`，宿主 `api-enhanced`）上验证：
 
-- Rust 库加载、Vulkan 设备创建、Surface 交换链正常；
-- 首帧渲染出完整界面（底部 Tab、空库引导、管理音源页）；
-- 点击 / Tab 切换 / 系统返回键均生效；
-- 应用私有目录、日志与崩溃报告落盘正常；
-- 本地库扫描、AAudio 输出后端（API 26 低延迟共享流）已接入；
-- 模拟器需要带音频启动才能听到声音：不要加 `-no-audio`。
+- Rust 库加载、Vulkan 设备创建、Surface 交换链正常，横竖屏切换不崩；
+- 首帧渲染出完整界面（移动壳 app bar、空库引导、管理音源页、均衡器页）；
+- 手机单列与平板双栏（常驻抽屉 + 内容区）排布；平板横屏播放页左右分栏；
+- 点击 / 抽屉导航 / 系统返回键 / 歌词沉浸层 / 播放页均生效；
+- 沉浸式：状态栏与手势条区域铺满底色，顶栏/底栏按安全区内缩；
+- 软键盘可弹出，`commitText` / 删除 / 回车（Submit）链路打通；
+- 本地库扫描：应用私有目录 + 共享 `/storage/emulated/0/Music`；
+- SAF 目录选择器：选中内部存储子目录后立即重扫，并持久化到 `config.json`；
+- 在线源：搜索（100 条聚合）、封面、歌词、在线播放全部走通；
+- AAudio 输出（API 26 低延迟共享流）；前台服务保活，HOME 后播放继续；
+- 应用私有目录、日志与崩溃报告落盘正常；配置/歌单防抖写入已修复并验证。
+
+模拟器需要带音频启动才能听到声音：不要加 `-no-audio`。
 
 崩溃报告位置：`files/logs/crash-latest.log`（Rust panic）与
 `fatal-*.log`（原生信号）。
 
-## 6. 已知缺口
+## 8. 已知缺口
 
-- **本地音乐库**：默认根目录是应用私有 `files/music`；尚未接 MediaStore，
-  也没有 SAF 目录选择器。
-- **输入法**：`NativeBridge.imeInput` 已打通到 gpui，但 Kotlin 侧还没有
-  `InputConnection`，中文输入需要补。
-- **后台播放**：`PlaybackService` 是空实现，`FOREGROUND_SERVICE_MEDIA_PLAYBACK`
-  权限已声明但尚未启动前台服务。
+- **本地音乐库**：支持应用私有 `files/music`、共享 `Music` 目录与 SAF 选择的
+  内部存储子目录；尚未接 MediaStore（其他 App 的媒体集合仍不可见）。
+- **输入法**：软键盘提交/删除/回车已可用；拼音组词只显示在输入法候选栏，
+  gpui 不显示 composing 预览（与游戏引擎的常见取舍一致）。
+- **媒体通知**：前台服务通知常驻但没有播放/上一首/下一首控件与 MediaSession。
+- **横屏沉浸层**：手机横屏（约 914×411 dp）下歌词沉浸层的封面/控件布局拥挤，
+  属通用窄高比布局问题（桌面窗口缩到同尺寸同样存在）。
+- **平板分栏歌词**：右侧歌词列已接 `lyric_view`，但本地测试音轨没有歌词，
+  只验证了「暂无歌词」占位；滚动/点字跳转需要在有 LRC 的曲目上复验。
 - **release 签名**：未配置 `signingConfigs`，release APK 只能本地 `debug` 签名安装。

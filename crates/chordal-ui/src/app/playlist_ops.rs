@@ -127,17 +127,6 @@ impl ChordialApp {
         }
     }
 
-    pub(super) fn rename_playlist(
-        &mut self,
-        id: &PlaylistId,
-        title: impl Into<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.playlists.rename(id, title) {
-            cx.notify();
-        }
-    }
-
     pub(super) fn add_tracks_to_playlist(
         &mut self,
         id: &PlaylistId,
@@ -149,29 +138,6 @@ impl ChordialApp {
             cx.notify();
         }
         added
-    }
-
-    pub(super) fn remove_track_from_playlist(
-        &mut self,
-        id: &PlaylistId,
-        identity_key: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.playlists.remove_identity(id, identity_key) {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn reorder_playlist(
-        &mut self,
-        id: &PlaylistId,
-        from: usize,
-        to: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if self.playlists.reorder(id, from, to) {
-            cx.notify();
-        }
     }
 
     /// 把当前播放队列整体追加到歌单（跨源曲目会保留各自的源实例 ID）。
@@ -439,7 +405,6 @@ impl ChordialApp {
                     .unwrap_or_else(|| track.id.source.0.clone());
                 PlaylistRowView {
                     track: track.clone(),
-                    identity_key: entry.identity_key.clone(),
                     title: SharedString::from(track.title.clone()),
                     artist: SharedString::from(artist),
                     source_label: SharedString::from(source_label),
@@ -522,16 +487,6 @@ impl ChordialApp {
         .detach();
     }
 
-    /// 关闭/卸载来源后，播放歌单曲目会走本地替代；没有替代则提示不可用。
-    pub(super) fn playlist_track_available(&self, track: &Track, cx: &App) -> bool {
-        if self.registry.get(&track.id.source).is_some() {
-            return true;
-        }
-        self.enabled_local_sources(cx)
-            .iter()
-            .any(|(_, local)| local.find_by_identity(track).is_some())
-    }
-
     /// 从集合页订阅当前歌单（本地缓存一份，后续打开先读本地）。
     pub(super) fn subscribe_current_collection(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.collection.as_ref() else {
@@ -585,15 +540,15 @@ impl ChordialApp {
                 Some(account) => {
                     // 新启用/新打开的实例可能还没探测过 Cookie：先校验账号，
                     // 否则 user_playlists 会因为本地 session=Unknown 直接报错。
-                    if account.account_state().profile().is_none() {
-                        if let Err(e) = account.refresh_account().await {
-                            let _ = weak.update(cx, |app, cx| {
-                                app.source_user_playlists_loading.remove(&source_id);
-                                app.info_message = Some(format!("账号校验失败：{e}"));
-                                cx.notify();
-                            });
-                            return;
-                        }
+                    if account.account_state().profile().is_none()
+                        && let Err(e) = account.refresh_account().await
+                    {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.source_user_playlists_loading.remove(&source_id);
+                            app.info_message = Some(format!("账号校验失败：{e}"));
+                            cx.notify();
+                        });
+                        return;
                     }
                     account.user_playlists().await
                 }

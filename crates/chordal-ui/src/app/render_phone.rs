@@ -5,6 +5,43 @@
 use super::*;
 
 impl ChordialApp {
+    /// 手机顶栏的分区标题（Salt Player 式的单行 app bar）。
+    pub(super) fn phone_bar_title(&self) -> String {
+        if let Some(page) = &self.page {
+            return match page {
+                MainPage::Source(id) => self
+                    .registry
+                    .snapshot()
+                    .into_iter()
+                    .find(|source| &source.info.id == id)
+                    .map(|source| source.info.display_name)
+                    .unwrap_or_else(|| "音源".to_string()),
+                MainPage::ManageSources => "管理音源".to_string(),
+                MainPage::NewSource => "新增音源".to_string(),
+                MainPage::EditSource(_) => "编辑音源".to_string(),
+                MainPage::Playlist(id) => self
+                    .playlists
+                    .playlists()
+                    .iter()
+                    .find(|playlist| &playlist.id == id)
+                    .map(|playlist| playlist.title.clone())
+                    .unwrap_or_else(|| "歌单".to_string()),
+            };
+        }
+        match self.view_tab {
+            ViewTab::Search => "搜索".to_string(),
+            ViewTab::Library => match self.library_filter {
+                LibraryFilter::All => "所有音乐".to_string(),
+                LibraryFilter::Queue => "播放队列".to_string(),
+            },
+            ViewTab::Collection => self
+                .collection
+                .as_ref()
+                .map(|collection| collection.title.clone())
+                .unwrap_or_else(|| "集合".to_string()),
+        }
+    }
+
     /// 主面板的根节点：三个布局（宽屏 / 中等 / 手机）共用同一套快捷键、
     /// 焦点上下文与边框。只负责“外壳”，页面内容由调用方追加。
     pub(super) fn main_root(&mut self, background: bool, cx: &mut Context<Self>) -> gpui::Div {
@@ -463,12 +500,47 @@ impl ChordialApp {
                 &[(sheet_index, MeasurePart::Card)],
             );
         }
-        let mut view = self
-            .main_root(background, cx)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
-            .when(!background && self.drawer_visible(), |d| {
-                d.child(self.render_drawer(width, height, now, cx))
-            })
+        let content_area = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(content);
+        // 播放页与二级页在平板上也是整窗页面（Salt 的播放页同样盖住抽屉），
+        // 只有曲库页才拆成「常驻抽屉 + 内容区」。
+        let full_screen_page = self.page.is_some() || self.phone_page == PhonePage::Player;
+        let tablet = self.is_tablet_shell() && !full_screen_page;
+        let mut view = self.main_root(background, cx);
+        if tablet {
+            // 平板：左侧常驻浮卡抽屉 + 右侧内容区（Salt Player 布局）。
+            let drawer_w = (width * 0.26).clamp(236.0, 300.0);
+            view = view
+                .flex_row()
+                .child(
+                    div()
+                        .w(px(drawer_w))
+                        .h_full()
+                        .flex_none()
+                        .relative()
+                        .child(self.render_drawer_side(drawer_w, height, cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(content_area),
+                );
+        } else {
+            view = view
+                .child(content_area)
+                .when(!background && self.drawer_visible(), |d| {
+                    d.child(self.render_drawer(width, height, now, cx))
+                });
+        }
+        let mut view = view
             .when(!background && self.settings_open, |d| {
                 d.child(self.render_settings(cx))
             })
@@ -516,7 +588,14 @@ impl ChordialApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.sync_progress_clock();
-        let width = self.viewport_width;
+        // 平板横屏：左列播放（封面 + 控件），右列歌词；手机 / 平板竖屏
+        // 保持单列（Salt Player 的两种排布）。
+        let split = self.tablet_split_player();
+        let width = if split {
+            self.viewport_width * 0.54
+        } else {
+            self.viewport_width
+        };
         let viewport_h = self.viewport_height;
         let p = progress.clamp(0.0, 1.0);
         let top = ((1.0 - p) * viewport_h).max(0.0);
@@ -525,20 +604,27 @@ impl ChordialApp {
         let height = (viewport_h - top).max(1.0);
         let radius = 22.0 * (1.0 - p);
 
-        let cover = compact_cover_size(sheet_width, height);
-        let left = ((sheet_width - cover) * 0.5).max(0.0);
+        let safe = crate::responsive::SafeArea::current();
+        let content_w = (sheet_width - safe.left - safe.right).max(1.0);
+        let cover = crate::layout_morph::compact_cover_size_in(sheet_width, height, safe);
+        let left = safe.left + ((content_w - cover) / 2.0).max(0.0);
         let visual = crate::stage_chrome::StageChromeVisual::from_progress(1.0);
         let label_font = (height * 0.012).max(12.8);
         let btn = stage_button_size(cover);
+        // 顶栏（把手 + 曲名）与手势条都要让出来：内容整体下移 safe.top，
+        // 控件整体上移 safe.bottom。
+        let content_top = COMPACT_TOP + safe.top;
         let bottom_rect = StageRect {
             x: left,
-            y: height - crate::layout_morph::COMPACT_BOTTOM - 44.0,
+            y: height - safe.bottom - crate::layout_morph::COMPACT_BOTTOM - 44.0,
             w: cover,
             h: 44.0,
         };
-        let controls_top = COMPACT_TOP + cover + COMPACT_COVER_GAP;
+        let controls_top = content_top + cover + COMPACT_COVER_GAP;
         let controls_h = (bottom_rect.y - controls_top).max(0.0);
-        let volume_h = if stage_volume_visible(height) {
+        // 移动端音量走系统音量键，播放页不再占一行音量滑条（Salt 同样
+        // 不显示），省下来的高度留给封面与传输控件。
+        let volume_h = if !crate::MOBILE_SHELL && stage_volume_visible(height) {
             STAGE_VOLUME_H
         } else {
             0.0
@@ -555,11 +641,16 @@ impl ChordialApp {
             volume_h,
             bottom_rect,
         );
-        let bottom_row = div()
-            .w(px(bottom_rect.w))
-            .h(px(bottom_rect.h))
-            .child(self.phone_bottom_row(cover, cx))
-            .into_any_element();
+        // 移动端：底部全屏 / 视图选择器是桌面语义，不再渲染。
+        let bottom_row = if !crate::MOBILE_SHELL {
+            div()
+                .w(px(bottom_rect.w))
+                .h(px(bottom_rect.h))
+                .child(self.phone_bottom_row(cover, cx))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
         let controls_group = self.stage_controls_group(
             controls_layout,
             height,
@@ -572,7 +663,8 @@ impl ChordialApp {
 
         // 不在手机播放/歌词态时，绝不能再把同一个 lyric_view 塞进第二
         // 棵树里。用静态渐变兜底，等沉浸层交还后再切回 Mesh。
-        let backdrop: AnyElement = if !self.no_bg && self.phone_backdrop != PhoneBackdrop::Off {
+        // 分栏播放页把 lyric_view 交给右侧歌词面板，封面这一列只用渐变。
+        let backdrop: AnyElement = if !self.no_bg && self.phone_backdrop == PhoneBackdrop::Player {
             div()
                 .absolute()
                 .inset_0()
@@ -617,29 +709,32 @@ impl ChordialApp {
                 .child(backdrop)
                 .child(self.render_phone_titlebar(true, false, cx))
                 // 标题栏不再整条注册窗口拖动，改由把手两侧的窄带承担；
-                // 这样把手、收起按钮和菜单都能收到真实点击。
-                .child(Self::window_drag_area(
-                    div()
-                        .id("phone-sheet-window-drag-right")
-                        .absolute()
-                        .top(px(0.0))
-                        .left(px((sheet_width + 140.0) * 0.5 + 6.0))
-                        .right(px(44.0))
-                        .h(px(36.0))
-                        .cursor(CursorStyle::OpenHand),
-                ))
-                .children(((sheet_width - 140.0) * 0.5 > 116.0).then(|| {
-                    Self::window_drag_area(
+                // 这样把手、收起按钮和菜单都能收到真实点击。移动端没有
+                // 窗口拖动，这两条窄带不挂载，避免盖住标题栏的点击。
+                .when(!crate::MOBILE_SHELL, |d| {
+                    d.child(Self::window_drag_area(
                         div()
-                            .id("phone-sheet-window-drag-left")
+                            .id("phone-sheet-window-drag-right")
                             .absolute()
                             .top(px(0.0))
-                            .left(px(104.0))
-                            .w(px((sheet_width - 140.0) * 0.5 - 108.0))
+                            .left(px((sheet_width + 140.0) * 0.5 + 6.0))
+                            .right(px(44.0))
                             .h(px(36.0))
                             .cursor(CursorStyle::OpenHand),
-                    )
-                }))
+                    ))
+                    .children(((sheet_width - 140.0) * 0.5 > 116.0).then(|| {
+                        Self::window_drag_area(
+                            div()
+                                .id("phone-sheet-window-drag-left")
+                                .absolute()
+                                .top(px(0.0))
+                                .left(px(104.0))
+                                .w(px((sheet_width - 140.0) * 0.5 - 108.0))
+                                .h(px(36.0))
+                                .cursor(CursorStyle::OpenHand),
+                        )
+                    }))
+                })
                 // 收起播放页：把手之外再给一个明确的按钮，触屏/鼠标都能用。
                 .child(
                     div()
@@ -666,7 +761,7 @@ impl ChordialApp {
                     div()
                         .absolute()
                         .left(px(left + swipe_offset))
-                        .top(px(COMPACT_TOP))
+                        .top(px(content_top))
                         .w(px(cover))
                         .child(self.amll_player_column(
                             cover, height, true, visual, false, false, window, cx,
@@ -680,7 +775,7 @@ impl ChordialApp {
                         .id("phone-cover-lyrics")
                         .absolute()
                         .left(px(left + swipe_offset))
-                        .top(px(COMPACT_TOP))
+                        .top(px(content_top))
                         .w(px(cover))
                         .h(px(cover))
                         .cursor_pointer()
@@ -738,6 +833,43 @@ impl ChordialApp {
                         ),
                 );
 
+        if split {
+            let safe = crate::responsive::SafeArea::current();
+            // 右侧歌词面板：文字居中、可点字跳转；背景与左列同一渐变，
+            // 中间用一条 hairline 分开。
+            let gradient = || {
+                linear_gradient(
+                    165.0,
+                    linear_color_stop(crate::theme::hex(0x232329), 0.0),
+                    linear_color_stop(crate::theme::hex(0x08080A), 1.0),
+                )
+            };
+            return div()
+                .size_full()
+                .flex()
+                .bg(gradient())
+                .child(
+                    div()
+                        .relative()
+                        .w(px(width))
+                        .h_full()
+                        .flex_none()
+                        .child(sheet),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(gpui::white().opacity(0.08))
+                        .pt(px(safe.top))
+                        .pb(px(safe.bottom))
+                        .px(px(28.0))
+                        .child(self.lyric_view.clone()),
+                )
+                .into_any_element();
+        }
         sheet.into_any_element()
     }
 
@@ -767,12 +899,9 @@ impl ChordialApp {
             );
         if selecting {
             root = root.child(self.render_phone_selection_actions(cx));
-        } else {
-            if self.current_track.is_some() {
-                root = root.child(self.render_phone_mini_player(cx));
-            }
-            // 一级导航常驻：曲库 / 队列 / 搜索 / 设置。
-            root = root.child(self.render_phone_bottom_nav(cx));
+        } else if self.current_track.is_some() {
+            // mini player 直接贴底（Salt Player 式），一级导航改由抽屉承担。
+            root = root.child(self.render_phone_mini_player(cx));
         }
         // mini player 上按住后，指针可能很快离开小条；从这里开始整窗
         // 接管，越过死区才真正展开播放页。
@@ -824,8 +953,7 @@ impl ChordialApp {
             )
             .when(self.current_track.is_some(), |d| {
                 d.child(self.render_phone_mini_player(cx))
-            })
-            .child(self.render_phone_bottom_nav(cx));
+            });
         if self.current_track.is_some() {
             self.stage_measurements
                 .observe(StageMode::MiniPlayer, root, &[(2, MeasurePart::Card)])
@@ -1033,46 +1161,47 @@ impl ChordialApp {
                 )
                 .on_click(|_, _, cx| cx.stop_propagation())
         };
+        let safe = crate::responsive::SafeArea::current();
         div()
             .id("phone-mini-player")
             .absolute()
-            .left(px(12.0))
-            .right(px(12.0))
-            .bottom(px(Self::PHONE_NAV_H + 8.0))
-            .h(px(62.0))
-            .rounded(px(16.0))
-            .overflow_hidden()
-            .bg(theme.surface.opacity(0.96))
-            .border_1()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            // Salt Player 式底条：整条贴底、上方一条 hairline，背景延伸到
+            // 手势导航条下面，内容靠安全区内边距抬起。
+            .pb(px(safe.bottom))
+            .bg(theme.surface)
+            .border_t_1()
             .border_color(theme.border)
-            .shadow(vec![BoxShadow {
-                color: theme.shadow_strong,
-                blur_radius: px(24.0),
-                spread_radius: px(0.0),
-                offset: point(px(0.0), px(-4.0)),
-            }])
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .pl(px(8.0))
-            .pr(px(8.0))
-            .child(body)
-            .child(play)
-            .child(queue)
-            .child(more)
             .child(
                 div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(2.0))
-                    .bg(theme.border)
+                    .relative()
+                    .h(px(60.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .pl(px(8.0))
+                    .pr(px(8.0))
+                    .child(body)
+                    .child(play)
+                    .child(queue)
+                    .child(more)
                     .child(
                         div()
-                            .h_full()
-                            .w(gpui::relative(progress.clamp(0.0, 1.0)))
-                            .bg(theme.accent.opacity(0.72)),
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(2.0))
+                            .bg(theme.border)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(progress.clamp(0.0, 1.0)))
+                                    .bg(theme.accent.opacity(0.72)),
+                            ),
                     ),
             )
             .on_click(cx.listener(|app, _, _, cx| app.open_phone_sheet(cx)))

@@ -333,6 +333,10 @@ pub struct BladeRenderer {
     pipelines: BladePipelines,
     instance_belt: BufferBelt,
     atlas: Arc<BladeAtlas>,
+    /// atlas 是否由本 renderer 独占。Android 的 Surface 会在后台/前台切换时
+    /// 重建 renderer，但 gpui 文本系统缓存仍持有旧 tile id，atlas 必须跨
+    /// renderer 复用，因此第二个 renderer 不拥有它。
+    owns_atlas: bool,
     atlas_sampler: gpu::Sampler,
     #[cfg(target_os = "macos")]
     core_video_texture_cache: CVMetalTextureCache,
@@ -349,6 +353,28 @@ impl BladeRenderer {
         window: &I,
         config: BladeSurfaceConfig,
     ) -> anyhow::Result<Self> {
+        Self::new_impl(context, window, config, None)
+    }
+
+    /// 复用已有 atlas 创建 renderer（Surface 重建场景见 [`Self::owns_atlas`]）。
+    pub fn new_with_atlas<
+        I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle,
+    >(
+        context: &BladeContext,
+        window: &I,
+        config: BladeSurfaceConfig,
+        atlas: Arc<BladeAtlas>,
+    ) -> anyhow::Result<Self> {
+        Self::new_impl(context, window, config, Some(atlas))
+    }
+
+    fn new_impl<I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(
+        context: &BladeContext,
+        window: &I,
+        config: BladeSurfaceConfig,
+        atlas: Option<Arc<BladeAtlas>>,
+    ) -> anyhow::Result<Self> {
+        let owns_atlas = atlas.is_none();
         let surface_config = gpu::SurfaceConfig {
             size: config.size,
             usage: gpu::TextureUsage::TARGET,
@@ -377,7 +403,7 @@ impl BladeRenderer {
             min_chunk_size: 0x1000,
             alignment: 0x40, // Vulkan `minStorageBufferOffsetAlignment` on Intel Xe
         });
-        let atlas = Arc::new(BladeAtlas::new(&context.gpu));
+        let atlas = atlas.unwrap_or_else(|| context.create_atlas());
         let atlas_sampler = context.gpu.create_sampler(gpu::SamplerDesc {
             name: "path rasterization sampler",
             mag_filter: gpu::FilterMode::Linear,
@@ -419,6 +445,7 @@ impl BladeRenderer {
             pipelines,
             instance_belt,
             atlas,
+            owns_atlas,
             atlas_sampler,
             #[cfg(target_os = "macos")]
             core_video_texture_cache,
@@ -623,7 +650,9 @@ impl BladeRenderer {
 
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
-        self.atlas.destroy();
+        if self.owns_atlas {
+            self.atlas.destroy();
+        }
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_command_encoder(&mut self.command_encoder);

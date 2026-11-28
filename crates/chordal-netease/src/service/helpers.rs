@@ -45,7 +45,7 @@ pub(super) fn node_target(dir: &Path, config: &ManagedConfig) -> Option<LaunchTa
 pub(super) fn install_root(config: &ManagedConfig) -> PathBuf {
     config.install_dir.clone().unwrap_or_else(|| {
         dirs::data_local_dir()
-            .unwrap_or_else(|| std::env::temp_dir())
+            .unwrap_or_else(std::env::temp_dir)
             .join("chordial")
             .join("netease-api")
     })
@@ -446,10 +446,10 @@ pub(super) fn candidate_app_dirs(config: &ManagedConfig) -> Vec<PathBuf> {
     if let Some(dir) = &config.app_dir {
         candidates.push(dir.clone());
     }
-    if let Ok(dir) = std::env::var("CHORDIAL_NETEASE_APP") {
-        if !dir.trim().is_empty() {
-            candidates.push(PathBuf::from(dir));
-        }
+    if let Ok(dir) = std::env::var("CHORDIAL_NETEASE_APP")
+        && !dir.trim().is_empty()
+    {
+        candidates.push(PathBuf::from(dir));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()

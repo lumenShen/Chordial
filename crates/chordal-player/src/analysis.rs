@@ -330,7 +330,11 @@ impl BandAnalyzer {
         let max_bin = n / 2 - 1;
         let nyquist = self.sample_rate * 0.5;
         let high_hz = spec.high_hz.min(nyquist);
-        if !(high_hz > spec.low_hz) || spec.low_hz >= nyquist {
+        if !matches!(
+            high_hz.partial_cmp(&spec.low_hz),
+            Some(std::cmp::Ordering::Greater)
+        ) || spec.low_hz >= nyquist
+        {
             return 0.0;
         }
         let k_min = ((spec.low_hz / bin_hz).ceil() as usize).max(1);

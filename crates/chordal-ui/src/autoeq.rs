@@ -100,8 +100,6 @@ struct VisibleCache {
     category: String,
     /// 用户输入的原始搜索词（缓存键）。
     query_raw: String,
-    /// 归一化后的搜索词（过滤用）。
-    query: String,
     indices: Arc<Vec<usize>>,
 }
 
@@ -203,7 +201,6 @@ impl AutoEqLibrary {
             entries_ptr: ptr,
             category: category.to_string(),
             query_raw: query_raw.to_string(),
-            query: query.to_string(),
             indices: indices.clone(),
         });
         indices

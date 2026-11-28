@@ -9,6 +9,9 @@ object NativeBridge {
     }
 
     external fun setStorageDirs(filesDir: String, cacheDir: String)
+    /** 系统栏 / 刘海安全区，单位为 dp（= gpui 逻辑像素）。 */
+    external fun setSafeArea(top: Float, bottom: Float, left: Float, right: Float)
+    external fun addMusicRoot(path: String)
     external fun start(activity: Activity)
     external fun surfaceCreated(surface: Surface)
     external fun surfaceChanged(surface: Surface, width: Int, height: Int, scale: Float)

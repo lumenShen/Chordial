@@ -37,7 +37,7 @@ impl ChordialApp {
                 .child("此处向下轻扫以返回播放界面")
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.set_portrait_page(PortraitPage::Art, cx);
+                        app.set_stage_view(StageView::MainOnly, cx);
                     });
                 })
                 .into_any_element()

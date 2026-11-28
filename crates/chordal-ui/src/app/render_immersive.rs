@@ -14,7 +14,9 @@ impl ChordialApp {
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
         let now = Instant::now();
+        let safe_area = crate::responsive::SafeArea::current();
         self.sync_progress_clock();
+        self.refresh_shared_stage_content(now);
 
         // Dock→全屏共享布局：p = 1 时页面完全贴在 Dock 上，p = 0 时满窗。
         // 根容器保持满窗（输入命中区），真正缩放的是这张卡片。
@@ -70,10 +72,11 @@ impl ChordialApp {
         });
 
         let source_mode = self.source_stage_mode();
-        let dock_stage_active =
-            self.stage_request.as_ref().is_some_and(|request| {
+        let dock_stage_active = self.source_stage_transition.is_some()
+            || self.stage_request.as_ref().is_some_and(|request| {
                 request.from_mode.is_source() || request.to_mode.is_source()
-            }) || self
+            })
+            || self
                 .motion
                 .stage
                 .as_ref()
@@ -114,25 +117,56 @@ impl ChordialApp {
         );
 
         // 共享舞台使用窗口坐标，不随卡片裁剪或位移，首尾直接交给真实布局。
-        let shared_geometry = if let Some(request) = self.stage_request {
-            (request.from_mode.is_source() || request.to_mode.is_source()).then_some(request.from)
-        } else if dock_stage_active {
+        let shared_geometry = if let Some(request) = self.stage_request.as_ref() {
+            Some(request.from)
+        } else if let Some(transition) = self.source_stage_transition {
+            Some(transition.geometry(p))
+        } else if self
+            .motion
+            .stage
+            .as_ref()
+            .is_some_and(|spring| spring.active(now))
+        {
             self.motion.stage.as_ref().map(|spring| spring.sample(now))
         } else if p > 0.001 {
+            // 统一按“当前视口 + 当前封面缩放/闲置位移”取测量值。旧的
+            // `cached(mode)` 会命中窗口缩放前的几何，展开/收起途中拖拽窗口时
+            // 共享封面会飞向旧坐标；没有同尺寸测量时用纯几何公式兜底。
+            let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
+            let idle_shift = 1.0 - self.stage_chrome_visibility(now);
             let target = if self.motion.dock_collapsing {
+                let mode = source_mode;
                 self.stage_measurements
-                    .cached(source_mode)
-                    .unwrap_or_else(|| immersive_geometry(source_mode, width, height))
+                    .cached_current(mode, width, height, safe_area, cover_scale, idle_shift)
+                    .unwrap_or_else(|| {
+                        crate::layout_morph::immersive_geometry_in(mode, width, height, safe_area)
+                    })
             } else {
                 let mode = self.immersive_stage_mode(cx, width, height);
                 self.stage_measurements
-                    .cached(mode)
-                    .unwrap_or_else(|| immersive_geometry(mode, width, height))
+                    .cached_current(mode, width, height, safe_area, cover_scale, idle_shift)
+                    .unwrap_or_else(|| {
+                        crate::layout_morph::immersive_geometry_in(mode, width, height, safe_area)
+                    })
             };
             let dock = self
                 .stage_measurements
-                .cached(source_mode)
-                .unwrap_or_else(|| immersive_geometry(source_mode, width, height));
+                .cached_current(
+                    source_mode,
+                    width,
+                    height,
+                    safe_area,
+                    cover_scale,
+                    idle_shift,
+                )
+                .unwrap_or_else(|| {
+                    crate::layout_morph::immersive_geometry_in(
+                        source_mode,
+                        width,
+                        height,
+                        safe_area,
+                    )
+                });
             Some(
                 if self.sheet_drag.is_some() || self.motion.dock_collapsing {
                     target.lerp(dock, p)
@@ -171,9 +205,12 @@ impl ChordialApp {
                 }),
             )
             .child(card_el);
-        if dock_shared && let Some(geometry) = shared_geometry {
-            root =
-                root.child(self.render_dock_shared_stage(geometry, title_color, artist_color, p));
+        if let Some(geometry) = shared_geometry {
+            root = root.child(if dock_shared {
+                self.render_dock_shared_stage(geometry, title_color, artist_color, p)
+            } else {
+                self.render_shared_stage(geometry)
+            });
         }
         if self.drawer_visible() {
             root = root.child(self.render_drawer(card_w, card_h, now, cx));
@@ -234,13 +271,13 @@ impl ChordialApp {
         root.into_any_element()
     }
 
-    /// 窄窗沉浸：AMLL react-full `VerticalLayout` 的等价几何（宽 < 高）。
-    ///
-    /// 800×1000 实测：行 drag 30 / thumb 30 / main 1fr（gap 2）；
-    /// 小封面 6em=96（宽 ≤ 480 时 4.5em），x = 3em，y = main_top + 1em；
-    /// 曲目信息在封面右侧垂直居中（16px：name 500/op.9、artists op.45），
-    /// 菜单钮 35×35 贴右缘 3em；歌词铺满其余高度并对齐 0.1/top，
-    /// mask 只在顶部 10% 渐隐；歌词打开时不显示传输控件（与 AMLL 竖向一致）。
+    // 窄窗沉浸：AMLL react-full `VerticalLayout` 的等价几何（宽 < 高）。
+    //
+    // 800×1000 实测：行 drag 30 / thumb 30 / main 1fr（gap 2）；
+    // 小封面 6em=96（宽 ≤ 480 时 4.5em），x = 3em，y = main_top + 1em；
+    // 曲目信息在封面右侧垂直居中（16px：name 500/op.9、artists op.45），
+    // 菜单钮 35×35 贴右缘 3em；歌词铺满其余高度并对齐 0.1/top，
+    // mask 只在顶部 10% 渐隐；歌词打开时不显示传输控件（与 AMLL 竖向一致）。
     // ---- AMLL 播放器控件（横向/竖向共用同一套写法） ----
 
     /// 给带 `occlude` 的控件行补发舞台交互通知。
@@ -712,7 +749,8 @@ impl ChordialApp {
         let white = gpui::white();
         let weak = cx.entity().downgrade();
         let bubble_style = crate::bubble::BubbleStyle::on_dark(Theme::get(cx).font_family.clone());
-        let fullscreen = {
+        // 移动端没有窗口全屏：隐藏按钮，只保留视图选择器。
+        let fullscreen = (!crate::MOBILE_SHELL).then(|| {
             let weak = weak.clone();
             let trigger = div()
                 .id("immersive-fullscreen")
@@ -745,7 +783,7 @@ impl ChordialApp {
                     }
                 },
             )
-        };
+        });
 
         let view = self.visible_stage_view();
         let select = {
@@ -799,7 +837,8 @@ impl ChordialApp {
             .items_center()
             .justify_between()
             .occlude()
-            .child(fullscreen)
+            .when(crate::MOBILE_SHELL, |d| d.child(div().flex_1()))
+            .children(fullscreen)
             .child(select)
             .into_any_element()
     }

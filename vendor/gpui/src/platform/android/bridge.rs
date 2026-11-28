@@ -34,6 +34,8 @@ pub(crate) enum AndroidEvent {
         meta_state: i32,
     },
     Back,
+    /// 系统栏 / 刘海安全区变化（单位：逻辑像素）。只触发重绘，不改窗口尺寸。
+    SafeArea,
     Lifecycle {
         resumed: bool,
     },
@@ -53,6 +55,8 @@ pub(crate) struct AndroidBridge {
     surface: Mutex<Option<usize>>,
     surface_ready: Condvar,
     surface_size: Mutex<(f32, f32, f32)>,
+    /// 系统栏安全区（top, bottom, left, right），单位与 gpui 逻辑像素一致（dp）。
+    safe_area: Mutex<(f32, f32, f32, f32)>,
 }
 
 impl AndroidBridge {
@@ -65,6 +69,7 @@ impl AndroidBridge {
             surface: Mutex::new(None),
             surface_ready: Condvar::new(),
             surface_size: Mutex::new((1080.0, 2400.0, 3.0)),
+            safe_area: Mutex::new((0.0, 0.0, 0.0, 0.0)),
         }
     }
 
@@ -144,8 +149,49 @@ impl AndroidBridge {
         }
     }
 
+    /// 打开系统目录选择器（SAF）。选择结果由 Kotlin 侧解析成文件系统路径后
+    /// 通过 `NativeBridge.addMusicRoot` 回传。
+    pub(crate) fn pick_music_folder(&self) {
+        let result =
+            self._java_vm
+                .attach_current_thread(|environment| -> Result<(), jni::errors::Error> {
+                    environment.call_method(
+                        self._activity.as_ref(),
+                        jni::jni_str!("pickMusicFolder"),
+                        jni::jni_sig!("()V"),
+                        &[],
+                    )?;
+                    Ok(())
+                });
+        if let Err(error) = result {
+            log::warn!("Android pickMusicFolder failed: {error}");
+        }
+    }
+
     pub(crate) fn surface_size(&self) -> (f32, f32, f32) {
         *self.surface_size.lock().expect("Android surface size lock")
+    }
+
+    pub(crate) fn safe_area(&self) -> (f32, f32, f32, f32) {
+        *self.safe_area.lock().expect("Android safe area lock")
+    }
+
+    /// 切换状态栏 / 导航栏图标深浅（深色主题用浅色图标）。
+    pub(crate) fn set_system_bars_dark(&self, dark: bool) {
+        let result =
+            self._java_vm
+                .attach_current_thread(|environment| -> Result<(), jni::errors::Error> {
+                    environment.call_method(
+                        self._activity.as_ref(),
+                        jni::jni_str!("setSystemBarsDark"),
+                        jni::jni_sig!("(Z)V"),
+                        &[jni::objects::JValue::Bool(dark)],
+                    )?;
+                    Ok(())
+                });
+        if let Err(error) = result {
+            log::warn!("Android setSystemBarsDark({dark}) failed: {error}");
+        }
     }
 }
 
@@ -208,6 +254,46 @@ pub fn frame() {
     current_bridge().send(AndroidEvent::Frame);
 }
 
+/// 系统栏 / 刘海安全区（top, bottom, left, right），单位为逻辑像素。
+///
+/// Java 壳在 `WindowInsets` 变化时推送；UI 用它给顶栏、底部导航与播放页
+/// 留出边距，同时让背景继续铺满到屏幕边缘（沉浸式）。
+pub fn safe_area() -> (f32, f32, f32, f32) {
+    current_bridge().safe_area()
+}
+
+/// JNI 调用：更新安全区并通知窗口重绘。
+pub fn set_safe_area(top: f32, bottom: f32, left: f32, right: f32) {
+    let bridge = current_bridge();
+    let sanitize = |value: f32| {
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
+    };
+    let area = (
+        sanitize(top),
+        sanitize(bottom),
+        sanitize(left),
+        sanitize(right),
+    );
+    let changed = {
+        let mut current = bridge.safe_area.lock().expect("Android safe area lock");
+        let changed = *current != area;
+        *current = area;
+        changed
+    };
+    if changed {
+        bridge.send(AndroidEvent::SafeArea);
+    }
+}
+
+/// 切换状态栏 / 导航栏图标深浅（深色主题配浅色图标）。
+pub fn set_system_bars_dark(dark: bool) {
+    current_bridge().set_system_bars_dark(dark);
+}
+
 /// Delivers a primary-pointer touch event to GPUI.
 pub fn touch(action: i32, pointer_id: i32, x: f32, y: f32, pressure: f32) {
     current_bridge().send(AndroidEvent::Touch {
@@ -250,6 +336,11 @@ pub fn ime(text: String, replacement_start: i32, replacement_end: i32) {
 /// Stops the GPUI platform event loop.
 pub fn quit() {
     current_bridge().send(AndroidEvent::Quit);
+}
+
+/// Opens the system folder picker (SAF) from any thread.
+pub fn pick_music_folder() {
+    current_bridge().pick_music_folder();
 }
 
 pub(crate) unsafe fn acquire_native_window(window: NonNull<c_void>) {

@@ -1,18 +1,23 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
 
-use gpui::{Bounds, Pixels};
+use chordal_core::model::TrackId;
+use gpui::{Bounds, Pixels, RenderImage};
 
 use crate::layout_morph::{
     DOCK_ARTIST_SIZE, DOCK_COVER_RADIUS, DOCK_LINE_GAP, DOCK_TITLE_SIZE, QUEUE_COVER_RADIUS,
     StageGeometry, StageMode, StageRect,
 };
+use crate::responsive::SafeArea;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct MeasureKey {
     mode: StageMode,
     width: f32,
     height: f32,
+    safe_area: SafeArea,
     cover_scale: f32,
     idle_shift: f32,
 }
@@ -46,7 +51,10 @@ impl MeasureStyle {
                 title_weight: 500.0,
                 artist_weight: 400.0,
             },
-            StageMode::PhonePlayer | StageMode::CompactArt | StageMode::WideSplit => {
+            StageMode::PhonePlayer
+            | StageMode::CompactArt
+            | StageMode::CompactPanel
+            | StageMode::WideSplit => {
                 let size = (height * 0.02).max(16.0);
                 Self {
                     radius: 1.0,
@@ -124,6 +132,7 @@ impl MeasureFrame {
             line_gap: style.line_gap,
             title_weight: style.title_weight,
             artist_weight: style.artist_weight,
+            opacity: 1.0,
         })
     }
 }
@@ -133,6 +142,7 @@ impl MeasureKey {
         mode: StageMode,
         width: f32,
         height: f32,
+        safe_area: SafeArea,
         cover_scale: f32,
         idle_shift: f32,
     ) -> Self {
@@ -140,6 +150,7 @@ impl MeasureKey {
             mode,
             width,
             height,
+            safe_area,
             cover_scale: if mode.is_source() {
                 1.0
             } else {
@@ -161,13 +172,46 @@ struct MeasuredStage {
     card: Option<StageRect>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+pub(super) struct SharedStageContent {
+    pub track_id: Option<TrackId>,
+    pub cover: Option<Arc<RenderImage>>,
+    pub title: String,
+    pub artist: String,
+    pub dock_artist: String,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct StageRequest {
     pub from_mode: StageMode,
     pub from: StageGeometry,
     pub velocity: StageGeometry,
     pub to_mode: StageMode,
     pub cover_scale: f32,
+    pub safe_area: SafeArea,
+    pub created_at: Instant,
+    pub content: Arc<SharedStageContent>,
+    /// 源端过渡等待实测时冻结的 Dock 进度与速度。
+    pub source_progress: Option<(f32, f32)>,
+}
+
+/// 源端 ↔ 沉浸端的几何路线。进度只读 `motion.dock`，不再另起 StageSpring。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SourceStageTransition {
+    pub from_mode: StageMode,
+    pub from: StageGeometry,
+    pub to: StageGeometry,
+}
+
+impl SourceStageTransition {
+    pub fn geometry(self, dock_progress: f32) -> StageGeometry {
+        let p = dock_progress.clamp(0.0, 1.0);
+        if self.from_mode.is_source() {
+            self.from.lerp(self.to, 1.0 - p)
+        } else {
+            self.from.lerp(self.to, p)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -177,23 +221,24 @@ pub(super) struct StageMeasurements {
 }
 
 impl StageMeasurements {
-    pub fn cached(&self, mode: StageMode) -> Option<StageGeometry> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.key.mode == mode)
-            .map(|entry| entry.geometry)
+    pub fn measuring(&self) -> bool {
+        self.output.is_some()
     }
 
+    /// 只返回与当前视口和动画状态匹配的测量值。
+    ///
+    /// 不要提供“按模态取最近一次测量”的便捷方法：窗口缩放后那可能是旧尺寸
+    /// 的几何，共享舞台会收口到屏幕外。
     pub fn cached_current(
         &self,
         mode: StageMode,
         width: f32,
         height: f32,
+        safe_area: SafeArea,
         cover_scale: f32,
         idle_shift: f32,
     ) -> Option<StageGeometry> {
-        let key = MeasureKey::for_state(mode, width, height, cover_scale, idle_shift);
+        let key = MeasureKey::for_state(mode, width, height, safe_area, cover_scale, idle_shift);
         self.entries
             .iter()
             .rev()
@@ -206,8 +251,9 @@ impl StageMeasurements {
         mode: StageMode,
         width: f32,
         height: f32,
+        safe_area: SafeArea,
     ) -> Option<StageRect> {
-        let key = MeasureKey::for_state(mode, width, height, 1.0, 0.0);
+        let key = MeasureKey::for_state(mode, width, height, safe_area, 1.0, 0.0);
         self.entries
             .iter()
             .rev()
@@ -215,17 +261,19 @@ impl StageMeasurements {
             .and_then(|entry| entry.card)
     }
 
+    #[allow(clippy::too_many_arguments)] // 一次测量的模式、几何与来源坐标。
     pub fn begin(
         &mut self,
         mode: StageMode,
         width: f32,
         height: f32,
+        safe_area: SafeArea,
         cover_scale: f32,
         idle_shift: f32,
         origin: (f32, f32),
         force: bool,
     ) -> bool {
-        let key = MeasureKey::for_state(mode, width, height, cover_scale, idle_shift);
+        let key = MeasureKey::for_state(mode, width, height, safe_area, cover_scale, idle_shift);
         if !force && self.entries.iter().any(|entry| entry.key == key) {
             return false;
         }
@@ -302,6 +350,7 @@ mod tests {
             StageMode::CompactArt,
             800.0,
             1000.0,
+            SafeArea::default(),
             0.75,
             0.0,
             (0.0, 0.0),
@@ -327,19 +376,45 @@ mod tests {
         }
         assert!(measurements.finish_frame());
         let geometry = measurements
-            .cached_current(StageMode::CompactArt, 800.0, 1000.0, 0.75, 0.0)
+            .cached_current(
+                StageMode::CompactArt,
+                800.0,
+                1000.0,
+                SafeArea::default(),
+                0.75,
+                0.0,
+            )
             .unwrap();
         assert_eq!(geometry.cover.w, 300.0);
         assert_eq!(geometry.info.x, 100.0);
         assert!(
             measurements
-                .cached_current(StageMode::CompactArt, 801.0, 1000.0, 0.75, 0.0)
+                .cached_current(
+                    StageMode::CompactArt,
+                    801.0,
+                    1000.0,
+                    SafeArea::default(),
+                    0.75,
+                    0.0,
+                )
+                .is_none()
+        );
+        let safe = SafeArea {
+            top: 24.0,
+            bottom: 16.0,
+            left: 8.0,
+            right: 8.0,
+        };
+        assert!(
+            measurements
+                .cached_current(StageMode::CompactArt, 800.0, 1000.0, safe, 0.75, 0.0)
                 .is_none()
         );
         assert!(!measurements.begin(
             StageMode::CompactArt,
             800.0,
             1000.0,
+            SafeArea::default(),
             0.75,
             0.0,
             (0.0, 0.0),
@@ -349,11 +424,77 @@ mod tests {
             StageMode::CompactArt,
             800.0,
             1000.0,
+            SafeArea::default(),
             1.0,
             0.0,
             (0.0, 0.0),
             false
         ));
+        assert!(measurements.measuring());
+        assert!(measurements.begin(
+            StageMode::CompactArt,
+            800.0,
+            1000.0,
+            safe,
+            1.0,
+            0.0,
+            (0.0, 0.0),
+            false
+        ));
+    }
+
+    #[test]
+    fn source_transition_uses_one_dock_progress_for_both_directions() {
+        let source = crate::layout_morph::immersive_geometry(StageMode::Dock, 1200.0, 800.0);
+        let target = crate::layout_morph::immersive_geometry(StageMode::WideSplit, 1200.0, 800.0);
+        let enter = SourceStageTransition {
+            from_mode: StageMode::Dock,
+            from: source,
+            to: target,
+        };
+        fn assert_close(actual: StageGeometry, expected: StageGeometry) {
+            let values = [
+                actual.cover.x,
+                actual.cover.y,
+                actual.cover.w,
+                actual.cover.h,
+                actual.info.x,
+                actual.info.y,
+                actual.info.w,
+                actual.info.h,
+                actual.title_size,
+                actual.artist_size,
+                actual.opacity,
+            ];
+            let expected = [
+                expected.cover.x,
+                expected.cover.y,
+                expected.cover.w,
+                expected.cover.h,
+                expected.info.x,
+                expected.info.y,
+                expected.info.w,
+                expected.info.h,
+                expected.title_size,
+                expected.artist_size,
+                expected.opacity,
+            ];
+            for (actual, expected) in values.into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 0.001, "{actual} != {expected}");
+            }
+        }
+        assert_close(enter.geometry(1.0), source);
+        assert_close(enter.geometry(0.0), target);
+        assert_close(enter.geometry(0.5), source.lerp(target, 0.5));
+
+        let exit = SourceStageTransition {
+            from_mode: StageMode::WideSplit,
+            from: target,
+            to: source,
+        };
+        assert_close(exit.geometry(0.0), target);
+        assert_close(exit.geometry(1.0), source);
+        assert_close(exit.geometry(0.5), source.lerp(target, 0.5));
     }
 
     #[test]

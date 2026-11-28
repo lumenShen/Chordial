@@ -686,7 +686,6 @@ impl ChordialApp {
             .bg(theme.sidebar)
             .border_b_1()
             .border_color(theme.border)
-            .child(Self::traffic_lights())
             .child(back)
             .child(
                 div()
@@ -787,28 +786,35 @@ impl ChordialApp {
             .into_any_element()
     }
 
-    /// 手机标题栏：播放页/歌词页为透明覆盖层（顶部轻压暗），曲库页为
-    /// 实心 sidebar 色。红绿灯与拖拽区保留，否则无边框窗口会失去
-    /// 关闭/移动能力；歌词页额外提供返回播放。
+    /// 手机顶栏（Salt Player 式）。
+    ///
+    /// 曲库页：左侧汉堡菜单、左对齐分区标题、右侧搜索；底色与页面一致，
+    /// 背景一直铺到状态栏下面，内容按安全区下移（沉浸式）。
+    ///
+    /// 播放页（`overlay`）：一条拖拽把手 + 收起按钮 + 左对齐曲名/艺人。
+    /// 移动端没有窗口管理语义，因此不再渲染红绿灯与窗口拖动区。
     pub(super) fn render_phone_titlebar(
         &self,
         overlay: bool,
-        back: bool,
+        _back: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let weak = cx.entity().downgrade();
-        let fg = if overlay {
-            gpui::white().opacity(0.78)
+        let safe = crate::responsive::SafeArea::current();
+        let fg = if overlay { gpui::white() } else { theme.text };
+        let dim = if overlay {
+            gpui::white().opacity(0.72)
         } else {
             theme.text_dim
         };
+
         let menu = {
             let weak = weak.clone();
             crate::widgets::icon_button(
                 &theme,
-                crate::icons::icon(crate::icons::Icon::Menu, 16.0, fg),
-                40.0,
+                crate::icons::icon(crate::icons::Icon::Menu, 18.0, fg),
+                44.0,
                 "菜单",
                 move |_, _, cx| {
                     let _ = weak.update(cx, |app, cx| {
@@ -821,108 +827,173 @@ impl ChordialApp {
                 },
             )
         };
-        let back_btn = back.then(|| {
+        let search = {
             let weak = weak.clone();
             crate::widgets::icon_button(
                 &theme,
-                crate::icons::icon(crate::icons::Icon::ChevronLeft, 16.0, fg),
-                40.0,
-                "返回播放",
-                move |_, _, cx| {
+                crate::icons::icon(crate::icons::Icon::Search, 18.0, fg),
+                44.0,
+                "搜索",
+                move |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.open_phone_sheet(cx);
+                        app.phone_page = PhonePage::Browse;
+                        app.page = None;
+                        app.drawer_open = false;
+                        app.view_tab = ViewTab::Search;
+                        let input = app.search_input.clone();
+                        cx.defer_in(window, move |_, window, cx| {
+                            focus_input(&input, window, cx);
+                        });
+                        cx.notify();
                     });
                 },
             )
-        });
-        let center = {
-            let pill = (overlay && !back).then(|| {
-                div()
-                    .w(px(50.0))
-                    .h(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(gpui::white().opacity(0.176))
-                    .into_any_element()
-            });
-            let title = back.then(|| {
-                div()
-                    .max_w(px(210.0))
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(gpui::white().opacity(0.88))
-                    .text_ellipsis()
-                    .child(SharedString::from(self.current_title_text()))
-                    .into_any_element()
-            });
-            let brand = (!overlay).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.0))
-                    .child(crate::icons::icon(
-                        crate::icons::Icon::Note,
-                        12.0,
-                        theme.accent,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_dim)
-                            .child("Chordial"),
-                    )
-                    .into_any_element()
-            });
-            let base = div()
-                .id(if overlay {
-                    "phone-titlebar-overlay"
-                } else {
-                    "phone-titlebar-drag"
-                })
-                .flex_1()
-                .h_full()
+        };
+
+        if overlay {
+            // 播放页：把手（可拖拽）+ 收起 + 曲名/艺人。
+            let collapse = {
+                let weak = weak.clone();
+                crate::widgets::icon_button(
+                    &theme,
+                    crate::icons::icon(crate::icons::Icon::ChevronDown, 18.0, fg),
+                    40.0,
+                    "收起播放页",
+                    move |_, _, cx| {
+                        let _ = weak.update(cx, |app, cx| app.close_phone_sheet(cx));
+                    },
+                )
+            };
+            let handle = div()
+                .h(px(14.0))
+                .w_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor(if overlay {
-                    CursorStyle::Arrow
-                } else {
-                    CursorStyle::OpenHand
-                });
-            // 播放页/歌词页的标题栏上叠加了把手、收起与返回按钮。Windows
-            // 的原生 HTCAPTION 命中会吞掉这些子元素，所以覆盖态不再把整条
-            // 标题栏注册成窗口拖动区，而是在两侧留出窄拖动带。
-            let center = if overlay {
-                base
-            } else {
-                Self::window_drag_area(base)
+                .child(
+                    div()
+                        .w(px(46.0))
+                        .h(px(5.0))
+                        .rounded(px(2.5))
+                        .bg(gpui::white().opacity(0.32)),
+                );
+            let text = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(px(17.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .text_ellipsis()
+                        .child(SharedString::from(self.current_title_text())),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(dim)
+                        .text_ellipsis()
+                        .child(SharedString::from(self.current_artist_text())),
+                );
+            let more = {
+                let weak = weak.clone();
+                crate::widgets::icon_button(
+                    &theme,
+                    crate::icons::icon(crate::icons::Icon::MoreDot, 18.0, fg),
+                    40.0,
+                    "曲目菜单",
+                    move |event, _, cx| {
+                        let position = event.position();
+                        let _ = weak.update(cx, |app, cx| {
+                            let index = app
+                                .queue_pos
+                                .or_else(|| (!app.queue.is_empty()).then_some(0));
+                            if let Some(index) = index {
+                                app.open_track_menu(
+                                    QueueList::Queue,
+                                    index,
+                                    f32::from(position.x),
+                                    f32::from(position.y),
+                                    cx,
+                                );
+                            }
+                        });
+                    },
+                )
             };
-            center.children(pill).children(title).children(brand)
-        };
-
-        let bar = div()
-            .h(px(40.0))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(14.0))
-            .when(overlay, |d| {
-                d.absolute().top_0().left_0().right_0().bg(linear_gradient(
+            let text_row = self.stage_measurements.observe(
+                StageMode::PhonePlayer,
+                div()
+                    .h(px(40.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pl(px(10.0 + safe.left))
+                    .pr(px(10.0 + safe.right))
+                    .child(collapse)
+                    .child(text)
+                    .child(more),
+                &[(1, MeasurePart::Info)],
+            );
+            return div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .pt(px(safe.top))
+                .flex()
+                .flex_col()
+                .bg(linear_gradient(
                     180.0,
-                    linear_color_stop(gpui::black().opacity(0.30), 0.0),
+                    linear_color_stop(gpui::black().opacity(0.34), 0.0),
                     linear_color_stop(gpui::black().opacity(0.0), 1.0),
                 ))
-            })
-            .when(!overlay, |d| {
-                d.bg(theme.sidebar).border_b_1().border_color(theme.border)
-            })
-            .child(Self::traffic_lights())
-            .children(back_btn)
-            .child(center)
-            .child(menu);
-        bar.into_any_element()
+                .child(handle)
+                .child(text_row)
+                .into_any_element();
+        }
+
+        div()
+            .w_full()
+            .flex_none()
+            .pt(px(safe.top))
+            .bg(theme.bg)
+            .child(
+                div()
+                    .h(px(56.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .pl(px(8.0 + safe.left))
+                    .pr(px(8.0 + safe.right))
+                    // 桌面窄窗仍是无边框窗口：保留红绿灯与拖动热区；
+                    // 移动端两者都没有。
+                    .children(Self::traffic_lights())
+                    // 平板的抽屉常驻，顶栏不再需要汉堡按钮。
+                    .when(!self.is_tablet_shell(), |d| d.child(menu))
+                    .child({
+                        let title = div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(SharedString::from(self.phone_bar_title()));
+                        if crate::MOBILE_SHELL {
+                            title.into_any_element()
+                        } else {
+                            Self::window_drag_area(title).into_any_element()
+                        }
+                    })
+                    .child(search),
+            )
+            .into_any_element()
     }
 
     /// 手机播放页底部与沉浸层共用同一组全屏 / 视图选择器。
@@ -930,167 +1001,14 @@ impl ChordialApp {
         self.immersive_bottom_row(width, cx)
     }
 
-    /// 手机壳底部导航高度。曲库页常驻一条，mini player 悬浮在它上方。
-    pub(super) const PHONE_NAV_H: f32 = crate::layout_morph::PHONE_NAV_H;
-
-    /// 手机壳底部导航：曲库 / 队列 / 搜索 / 音源。
+    /// 无边框窗口的三颗红绿灯。桌面标题栏使用。
     ///
-    /// 一级导航必须常驻可见，不能只藏在标题栏的汉堡菜单里；抽屉保留给
-    /// 睡眠定时、均衡器、音频信息等次级操作，以及播放页/歌词页的跳转。
-    pub(super) fn render_phone_bottom_nav(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::get(cx).clone();
-        let weak = cx.entity().downgrade();
-
-        let browsing = self.phone_page == PhonePage::Browse;
-        let library_active = browsing
-            && (matches!(self.page, Some(MainPage::Playlist(_)))
-                || self.view_tab == ViewTab::Collection
-                || (self.view_tab == ViewTab::Library
-                    && self.library_filter == LibraryFilter::All));
-        let queue_active = browsing
-            && self.page.is_none()
-            && self.view_tab == ViewTab::Library
-            && self.library_filter == LibraryFilter::Queue;
-        let search_active = browsing && self.page.is_none() && self.view_tab == ViewTab::Search;
-        let sources_active = browsing
-            && matches!(
-                self.page,
-                Some(
-                    MainPage::Source(_)
-                        | MainPage::ManageSources
-                        | MainPage::NewSource
-                        | MainPage::EditSource(_)
-                )
-            );
-
-        let tab =
-            |icon: crate::icons::Icon,
-             label: &'static str,
-             id: &'static str,
-             active: bool,
-             on_click: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>| {
-                let fg = if active { theme.text } else { theme.text_faint };
-                div()
-                    .id(id)
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(3.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.hover))
-                    .child(crate::icons::icon(icon, 18.0, fg))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(if active {
-                                gpui::FontWeight::MEDIUM
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .text_color(fg)
-                            .child(label),
-                    )
-                    .on_click(on_click)
-            };
-
-        let library = {
-            let weak = weak.clone();
-            tab(
-                crate::icons::Icon::Note,
-                "曲库",
-                "phone-nav-library",
-                library_active,
-                Box::new(move |_, _, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.phone_page = PhonePage::Browse;
-                        app.page = None;
-                        app.view_tab = ViewTab::Library;
-                        app.library_filter = LibraryFilter::All;
-                        app.source_route = None;
-                        cx.notify();
-                    });
-                }),
-            )
-        };
-        let queue = {
-            let weak = weak.clone();
-            tab(
-                crate::icons::Icon::Queue,
-                "队列",
-                "phone-nav-queue",
-                queue_active,
-                Box::new(move |_, _, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.phone_page = PhonePage::Browse;
-                        app.page = None;
-                        app.view_tab = ViewTab::Library;
-                        app.library_filter = LibraryFilter::Queue;
-                        cx.notify();
-                    });
-                }),
-            )
-        };
-        let search = {
-            let weak = weak.clone();
-            tab(
-                crate::icons::Icon::Search,
-                "搜索",
-                "phone-nav-search",
-                search_active,
-                Box::new(move |_, window, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.phone_page = PhonePage::Browse;
-                        app.page = None;
-                        app.view_tab = ViewTab::Search;
-                        app.source_route = None;
-                        // 搜索框在切页后的下一帧才挂载，聚焦必须延后一拍。
-                        let input = app.search_input.clone();
-                        cx.defer_in(window, move |_, window, cx| {
-                            focus_input(&input, window, cx);
-                        });
-                        cx.notify();
-                    });
-                }),
-            )
-        };
-        let sources = {
-            let weak = weak.clone();
-            tab(
-                crate::icons::Icon::Layers,
-                "音源",
-                "phone-nav-sources",
-                sources_active,
-                Box::new(move |_, _, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.phone_page = PhonePage::Browse;
-                        app.open_source_manager(cx);
-                    });
-                }),
-            )
-        };
-
-        div()
-            .id("phone-bottom-nav")
-            .h(px(Self::PHONE_NAV_H))
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(library)
-            .child(queue)
-            .child(search)
-            .child(sources)
-            .into_any_element()
-    }
-
-    /// 无边框窗口的三颗红绿灯。桌面标题栏与手机标题栏共用。
-    pub(super) fn traffic_lights() -> AnyElement {
+    /// 移动端（Android）没有窗口管理语义，红绿灯是纯粹的误显示元素，
+    /// 直接不渲染。
+    pub(super) fn traffic_lights() -> Option<AnyElement> {
+        if crate::MOBILE_SHELL {
+            return None;
+        }
         let light = |id: &'static str, color: gpui::Hsla| {
             div()
                 .id(id)
@@ -1104,13 +1022,15 @@ impl ChordialApp {
             .on_click(|_, window, _| window.minimize_window());
         let maximize = light("tl-max", crate::theme::hex(0x28C840))
             .on_click(|_, window, _| window.zoom_window());
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(close)
-            .child(minimize)
-            .child(maximize)
-            .into_any_element()
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(close)
+                .child(minimize)
+                .child(maximize)
+                .into_any_element(),
+        )
     }
 }

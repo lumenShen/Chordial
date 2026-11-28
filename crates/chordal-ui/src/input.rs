@@ -82,10 +82,8 @@ pub struct InputState {
     marked_range: Option<Range<usize>>,
     last_layout: Option<WrappedLine>,
     last_bounds: Option<Bounds<Pixels>>,
-    submit_locked: bool,
 }
 
-#[allow(dead_code)]
 impl InputState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
@@ -97,7 +95,6 @@ impl InputState {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
-            submit_locked: false,
         }
     }
 
@@ -120,10 +117,6 @@ impl InputState {
 
     pub fn set_placeholder(&mut self, p: impl Into<SharedString>) {
         self.placeholder = p.into();
-    }
-
-    pub fn focus_handle(&self) -> &FocusHandle {
-        &self.focus_handle
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -328,17 +321,9 @@ impl InputState {
     }
 
     fn submit(&mut self, _cx: &mut Context<Self>) -> Option<SubmitRequest> {
-        if self.submit_locked {
-            return None;
-        }
         Some(SubmitRequest {
             text: self.content.clone(),
         })
-    }
-
-    /// 占位防抖：宿主处理 submit 前若再次触发忽略。
-    pub fn set_submit_locked(&mut self, locked: bool) {
-        self.submit_locked = locked;
     }
 
     fn index_for_mouse_x(&self, x_in_field: Pixels) -> usize {
@@ -729,10 +714,8 @@ pub struct InputView {
     state: Entity<InputState>,
     id: SharedString,
     on_submit: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
-    on_blur: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
-#[allow(dead_code)]
 impl InputView {
     pub fn new(state: Entity<InputState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
@@ -740,7 +723,6 @@ impl InputView {
             state,
             id: "search-input".into(),
             on_submit: None,
-            on_blur: None,
         }
     }
 
@@ -754,18 +736,12 @@ impl InputView {
         self.on_submit = Some(Rc::new(f));
         self
     }
-
-    pub fn on_blur(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_blur = Some(Rc::new(f));
-        self
-    }
 }
 
 impl Render for InputView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
         let on_submit = self.on_submit.clone();
-        let on_blur = self.on_blur.clone();
 
         let focus_handle = state.read(cx).focus_handle.clone();
         let focused = focus_handle.is_focused(window);
@@ -839,14 +815,9 @@ impl Render for InputView {
                 f(req.text, window, cx);
             }
         });
-        let blur_state = state.clone();
         el = el.on_action(
             move |_: &crate::actions::Blur, window: &mut Window, _cx: &mut App| {
                 window.blur();
-                let _ = blur_state;
-                if let Some(f) = on_blur.clone() {
-                    f(window, _cx);
-                }
             },
         );
 

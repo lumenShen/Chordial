@@ -5,65 +5,33 @@
 use super::*;
 
 impl ChordialApp {
-    /// 手机曲库页的页头：返回播放 + 标题 + 动作。
-    /// 桌面页头保留 17px 标题；手机没有右栏，页头必须让出宽度给返回键。
+    /// 手机列表的动作行。
+    ///
+    /// 分区标题已经在顶栏（Salt Player 式 app bar）里，这一行只留数量 /
+    /// 状态文案与右侧动作，避免同一个标题在一屏里出现两次。
     pub(super) fn render_phone_pane_header(
         &self,
         theme: &Theme,
-        title: impl Into<SharedString>,
+        _title: impl Into<SharedString>,
         subtitle: impl Into<SharedString>,
         right: Option<AnyElement>,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
-        let weak = cx.entity().downgrade();
-        // 没有当前曲目时播放页是空的；此时不摆一个按了没反应的返回键。
-        // 多选态已经有顶部「返回」，列表头不再重复。
-        let back: AnyElement = if self.current_track.is_some() && self.selection.is_none() {
-            let weak = weak.clone();
-            crate::widgets::icon_button(
-                theme,
-                crate::icons::icon(crate::icons::Icon::ChevronLeft, 15.0, theme.text_dim),
-                30.0,
-                "返回播放",
-                move |_, _, cx| {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.open_phone_sheet(cx);
-                    });
-                },
-            )
-        } else {
-            div().w(px(30.0)).h(px(30.0)).into_any_element()
-        };
         div()
-            .h(px(54.0))
-            .px(px(12.0))
+            .h(px(44.0))
+            .px(px(16.0))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .child(back)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .text_size(px(15.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .text_ellipsis()
-                            .child(title.into()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(theme.text_faint)
-                            .text_ellipsis()
-                            .child(subtitle.into()),
-                    ),
+                    .text_size(px(12.0))
+                    .text_color(theme.text_faint)
+                    .text_ellipsis()
+                    .child(subtitle.into()),
             )
             .children(right)
             .into_any_element()
@@ -111,6 +79,7 @@ impl ChordialApp {
 
     // ================= 曲目列表（窄栏） =================
 
+    #[allow(clippy::too_many_arguments)] // 行、队列与拖拽状态都是一次性渲染快照。
     pub(super) fn render_track_row(
         theme: &Theme,
         index: usize,
@@ -155,7 +124,7 @@ impl ChordialApp {
                 ))
                 .into_any_element()
         } else if is_current {
-            crate::widgets::equalizer(&theme, true)
+            crate::widgets::equalizer(theme, true)
         } else {
             div()
                 .text_size(px(10.5))
@@ -170,13 +139,18 @@ impl ChordialApp {
         // 可见行的图片由列表范围统一读取，未加载/无封面时回落到音符占位。
 
         // 队列列表的序号是拖拽把手；其它列表没有排序语义。
+        // 手机列表照 Salt Player 的做法不显示行号（封面临头），只保留
+        // 队列的拖拽把手和多选态的勾选圈。
+        let show_leading = !phone || list == QueueList::Queue || select_mode;
         let mut leading = div()
-            .w(px(18.0))
+            .w(px(if show_leading { 18.0 } else { 0.0 }))
             .h_full()
             .flex()
             .items_center()
-            .justify_center()
-            .child(number);
+            .justify_center();
+        if show_leading {
+            leading = leading.child(number);
+        }
         if list == QueueList::Queue && !select_mode {
             leading =
                 leading
@@ -258,15 +232,13 @@ impl ChordialApp {
         div()
             .id(gpui::ElementId::named_usize("track", index))
             .w_full()
-            .h(px(crate::theme::size::ROW))
-            .px(px(12.0))
+            .h(px(if phone { 64.0 } else { crate::theme::size::ROW }))
+            .px(px(if phone { 16.0 } else { 12.0 }))
             .flex()
             .items_center()
             .gap(px(10.0))
             .rounded(px(7.0))
-            .bg(if selected {
-                theme.selection
-            } else if is_current {
+            .bg(if selected || is_current {
                 theme.selection
             } else if drag_target {
                 theme.surface_alt
@@ -343,7 +315,7 @@ impl ChordialApp {
             .child(crate::widgets::cover_thumb(
                 theme,
                 cover_image,
-                34.0,
+                if phone { 44.0 } else { 34.0 },
                 1.0,
                 crate::icons::icon(
                     crate::icons::Icon::Note,
@@ -365,7 +337,7 @@ impl ChordialApp {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(if phone { 15.0 } else { 12.5 }))
                             .font_weight(if is_current {
                                 gpui::FontWeight::MEDIUM
                             } else {
@@ -377,13 +349,15 @@ impl ChordialApp {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(px(if phone { 12.0 } else { 10.5 }))
                             .text_color(theme.text_faint)
                             .text_ellipsis()
                             .child(subtitle),
                     ),
             )
-            .when(!select_mode, |d| {
+            // 手机列表按 Salt Player 的密度：行内不放时长列，把宽度留给
+            // 标题/艺人，时长仍在播放页与详情里可见。
+            .when(!select_mode && !phone, |d| {
                 d.child(
                     div()
                         .w(px(40.0))
@@ -399,6 +373,11 @@ impl ChordialApp {
     }
 
     pub(super) fn render_track_header(theme: &Theme, phone: bool, select_mode: bool) -> AnyElement {
+        // 移动端不显示桌面表格头（标题 / 时长列）；列表本身已经用
+        // 封面色块 + 双行文本表达同样的信息。
+        if crate::MOBILE_SHELL || phone {
+            return div().into_any_element();
+        }
         div()
             .w_full()
             .h(px(26.0))

@@ -49,6 +49,22 @@ pub extern "system" fn Java_com_chordial_app_NativeBridge_setStorageDirs<'local>
     }
 }
 
+/// SAF 目录选择结果：转交 app 线程加入本地音源并重扫。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chordial_app_NativeBridge_addMusicRoot<'local>(
+    mut environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) {
+    let outcome = environment.with_env(|_environment| -> Result<(), jni::errors::Error> {
+        chordal_ui::push_music_root(path.to_string());
+        Ok(())
+    });
+    if let Outcome::Err(error) = outcome.into_outcome() {
+        log::error!("failed to enqueue Android music root: {error}");
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_chordial_app_NativeBridge_start<'local>(
     mut environment: EnvUnowned<'local>,
@@ -113,6 +129,20 @@ pub extern "system" fn Java_com_chordial_app_NativeBridge_frame<'local>(
     _class: JClass<'local>,
 ) {
     bridge::frame();
+}
+
+/// 系统栏 / 刘海安全区（逻辑像素）。Java 壳在 insets 变化时推送，
+/// UI 用它给顶栏与底部控件加内边距，背景仍然铺满屏幕（沉浸式）。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_chordial_app_NativeBridge_setSafeArea<'local>(
+    _environment: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    top: jfloat,
+    bottom: jfloat,
+    left: jfloat,
+    right: jfloat,
+) {
+    bridge::set_safe_area(top, bottom, left, right);
 }
 
 #[unsafe(no_mangle)]

@@ -3,6 +3,8 @@ use blade_graphics as gpu;
 use std::sync::Arc;
 use util::ResultExt;
 
+use super::BladeAtlas;
+
 #[cfg_attr(target_os = "macos", derive(Clone))]
 pub struct BladeContext {
     pub(super) gpu: Arc<gpu::Context>,
@@ -33,6 +35,15 @@ impl BladeContext {
             .map_err(|e| anyhow::anyhow!("{e:?}"))?,
         );
         Ok(Self { gpu })
+    }
+
+    /// 创建可跨 renderer 复用的字形/精灵 atlas。
+    ///
+    /// Android 的 Surface 在后台/前台切换时会重建 renderer，但文本系统缓存里
+    /// 仍保留旧 atlas 的 tile id；atlas 必须由窗口持有，而不是随 renderer
+    /// 一起销毁，否则首帧绘制会按下标访问空 storage。
+    pub(crate) fn create_atlas(&self) -> Arc<BladeAtlas> {
+        Arc::new(BladeAtlas::new(&self.gpu))
     }
 }
 

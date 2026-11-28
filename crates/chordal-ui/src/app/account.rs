@@ -603,39 +603,6 @@ impl ChordialApp {
         .detach();
     }
 
-    pub(super) fn logout_account(&mut self, cx: &mut Context<Self>) {
-        let Some(source) = self.netease_source() else {
-            return;
-        };
-        self.info_message = Some("正在退出登录…".into());
-        cx.notify();
-        cx.spawn(async move |weak, cx| {
-            if let Some(account) = source.account() {
-                let _ = account.logout().await;
-            }
-            let _ = weak.update(cx, |app, cx| {
-                app.account_state = AccountState::LoggedOut;
-                let old_avatar = app.account_avatar.take();
-                app.retire_image(old_avatar);
-                app.user_playlists = Arc::new(Vec::new());
-                app.save_cookie(None);
-                if app
-                    .collection
-                    .as_ref()
-                    .is_some_and(|c| c.id.kind == CollectionKind::Playlist)
-                {
-                    app.collection = None;
-                    let old_cover = app.collection_cover.take();
-                    app.retire_image(old_cover);
-                    app.view_tab = ViewTab::Library;
-                }
-                app.info_message = Some("已退出网易云账号".into());
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn open_collection(
         &mut self,
         id: CollectionId,

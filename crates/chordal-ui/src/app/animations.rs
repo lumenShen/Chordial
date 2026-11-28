@@ -61,7 +61,7 @@ impl ChordialApp {
 
     /// 播放状态变化时启动封面缩放；`from` 必须在写入新状态之前采样，
     /// 作为没有在途动画时的起点。已有在途动画时从当前可见值重新开始 CSS 补间。
-    pub(super) fn start_cover_scale_anim(&mut self, from: f32, playing: bool) {
+    pub(super) fn start_cover_scale_anim(&mut self, from: f32, playing: bool, cx: &App) {
         let target = if playing { 1.0 } else { 0.75 };
         let now = Instant::now();
         if let Some(tween) = self.motion.cover.as_mut() {
@@ -78,7 +78,7 @@ impl ChordialApp {
             };
             tween.retarget(
                 target,
-                scaled_duration(base, self.motion_tuning.duration),
+                scaled_duration(base, current_tuning(cx).duration),
                 curve,
                 now,
             );
@@ -92,7 +92,7 @@ impl ChordialApp {
             from,
             playing,
             now,
-            self.motion_tuning.duration,
+            current_tuning(cx).duration,
         ));
     }
 
@@ -153,14 +153,14 @@ impl ChordialApp {
     }
 
     /// 显隐弹簧：从当前值（或逻辑默认值）换向，速度连续。
-    fn retarget_chrome(&mut self, hidden: bool, now: Instant) {
+    fn retarget_chrome(&mut self, hidden: bool, now: Instant, cx: &App) {
         let target = if hidden { 0.0 } else { 1.0 };
         if let Some(spring) = self.motion.chrome.as_mut() {
             spring.retarget_with(target, spring.sample(now).velocity, now);
             return;
         }
         let from = if hidden { 1.0 } else { 0.0 };
-        self.motion.chrome = Some(self.motion_tuning.spring(
+        self.motion.chrome = Some(current_tuning(cx).spring(
             Duration::from_secs_f32(Self::STAGE_CHROME_FADE_MS / 1000.0),
             from,
             target,
@@ -174,7 +174,6 @@ impl ChordialApp {
     /// 只有歌词模式与「仅显示主内容」允许闲置隐藏；弹窗/抽屉/手势期间不隐藏。
     fn stage_chrome_idle_eligible(&self, cx: &App) -> bool {
         self.immersive
-            && self.portrait_page == PortraitPage::Art
             && (self.stage_view == StageView::MainOnly || self.immersive_lyrics_visible(cx))
             && !self.drawer_open
             && !self.eq_open
@@ -192,7 +191,7 @@ impl ChordialApp {
         if self.stage_chrome_hidden {
             self.stage_chrome_hidden = false;
             self.stage_chrome_at = now;
-            self.retarget_chrome(false, now);
+            self.retarget_chrome(false, now, cx);
             self.ensure_ui_anim_ticker(cx);
             cx.notify();
         }
@@ -224,7 +223,7 @@ impl ChordialApp {
         }
         self.stage_chrome_hidden = should_hide;
         self.stage_chrome_at = now;
-        self.retarget_chrome(should_hide, now);
+        self.retarget_chrome(should_hide, now, cx);
         self.ensure_ui_anim_ticker(cx);
         true
     }
@@ -249,7 +248,9 @@ impl ChordialApp {
             || self
                 .info_marquee
                 .is_some_and(|marquee| marquee.active(Instant::now()))
-            || self.portrait_transition.is_some()
+            || self.stage_transition.is_some()
+            || self.stage_request.is_some()
+            || self.stage_measurements.measuring()
             || self
                 .sheet_drag
                 .as_ref()
@@ -271,10 +272,10 @@ impl ChordialApp {
     /// 在渲染开始前清理已结束的过渡状态，避免动画结束后仍请求下一帧。
     pub(super) fn cleanup_finished_animations(&mut self, now: Instant, cx: &mut Context<Self>) {
         if self
-            .portrait_transition
+            .stage_transition
             .is_some_and(|transition| transition.done(now))
         {
-            self.portrait_transition = None;
+            self.stage_transition = None;
         }
         if self
             .info_marquee
@@ -319,6 +320,26 @@ impl ChordialApp {
             }
             None => {}
         }
+        if self.source_stage_transition.is_some()
+            && self.stage_request.is_none()
+            && self
+                .motion
+                .dock
+                .as_ref()
+                .is_none_or(|spring| !spring.active(now))
+        {
+            self.source_stage_transition = None;
+        }
+        if !self.shared_stage_active(now)
+            && self
+                .motion
+                .dock
+                .as_ref()
+                .is_none_or(|spring| !spring.active(now))
+            && self.sheet_drag.is_none()
+        {
+            self.shared_stage_content = None;
+        }
         // 手机壳 mini player ⇄ 播放页：手势结束后才切页，避免中途把
         // sheet 的 `lyric_view` 背景交还给曲库页；点击展开/收起交给 `motion.phone_sheet`。
         let sheet_outcome = self.phone_sheet.as_ref().and_then(|drag| drag.settled(now));
@@ -350,7 +371,7 @@ impl ChordialApp {
             Some(SwipeOutcome::Committed(crate::phone_gesture::SwipeDirection::Back)) => {
                 self.phone_edge_swipe = None;
                 self.phone_page = PhonePage::Player;
-                self.motion.phone_sheet = Some(self.motion_tuning.spring(
+                self.motion.phone_sheet = Some(current_tuning(cx).spring(
                     Duration::from_millis(200),
                     0.0,
                     1.0,
@@ -407,10 +428,10 @@ impl ChordialApp {
     }
 
     pub(super) fn update_sheet_drag(&mut self, y: f32, cx: &mut Context<Self>) {
-        if let Some(drag) = &mut self.sheet_drag {
-            if drag.update(y, Instant::now()) {
-                cx.notify();
-            }
+        if let Some(drag) = &mut self.sheet_drag
+            && drag.update(y, Instant::now())
+        {
+            cx.notify();
         }
     }
 
@@ -418,7 +439,7 @@ impl ChordialApp {
         let now = Instant::now();
         let dock_y = self.current_dock_rect().y;
         if let Some(drag) = &mut self.sheet_drag {
-            drag.release(y, height, dock_y, now, self.motion_tuning);
+            drag.release(y, height, dock_y, now, current_tuning(cx));
             if !drag.animating(now) && drag.settled(now).is_none() {
                 self.sheet_drag = None;
             }
@@ -437,12 +458,15 @@ impl ChordialApp {
                 h: self.viewport_height,
             };
         }
+        let safe_area = crate::responsive::SafeArea::current();
         self.stage_measurements
-            .cached_card_current(mode, self.viewport_width, self.viewport_height)
+            .cached_card_current(mode, self.viewport_width, self.viewport_height, safe_area)
             .unwrap_or_else(|| match mode {
-                StageMode::MiniPlayer => {
-                    crate::layout_morph::mini_player_rect(self.viewport_width, self.viewport_height)
-                }
+                StageMode::MiniPlayer => crate::layout_morph::mini_player_rect_in(
+                    self.viewport_width,
+                    self.viewport_height,
+                    safe_area,
+                ),
                 _ => dock_rect(self.viewport_width, self.viewport_height),
             })
     }
@@ -450,24 +474,24 @@ impl ChordialApp {
     /// Dock→全屏共享布局的当前进度：`1.0` = 页面仍完全贴在 Dock 上，
     /// `0.0` = 已铺满整个窗口。展开动画与下拉手势共用这一条通道。
     pub(super) fn immersive_dock_progress(&self, now: Instant, _height: f32) -> f32 {
-        // 展开与收起共用同一条 dock 弹簧，方向只由 `dock_collapsing` 标记区分，
-        // 因此退出第一帧不会先弹回满屏。
-        if let Some(spring) = self
-            .motion
-            .stage
+        // 实测等待期间冻结卡片与共享几何，目标就绪后再从同一速度续接。
+        if let Some((progress, _)) = self
+            .stage_request
             .as_ref()
-            .filter(|spring| spring.active(now) && spring.touches_source())
+            .filter(|request| request.from_mode.is_source() || request.to_mode.is_source())
+            .and_then(|request| request.source_progress)
         {
-            return spring.source_progress(now);
+            return progress.clamp(0.0, 1.0);
         }
+        // 展开与收起共用同一条 dock 弹簧；源端共享几何也只读取这份进度。
         if let Some(spring) = self.motion.dock.as_ref() {
             return spring.value(now).clamp(0.0, 1.0);
         }
-        if let Some(drag) = self.sheet_drag.as_ref() {
-            if drag.engaged() || drag.animating(now) {
-                let dock_y = self.current_dock_rect().y.max(1.0);
-                return (drag.offset(now) / dock_y).clamp(0.0, 1.0);
-            }
+        if let Some(drag) = self.sheet_drag.as_ref()
+            && (drag.engaged() || drag.animating(now))
+        {
+            let dock_y = self.current_dock_rect().y.max(1.0);
+            return (drag.offset(now) / dock_y).clamp(0.0, 1.0);
         }
         if self.motion.dock_collapsing {
             return 1.0;
@@ -492,15 +516,14 @@ impl ChordialApp {
         if !self.immersive {
             return self.source_stage_mode();
         }
-        if self.portrait_page == PortraitPage::Queue {
-            StageMode::CompactQueue
-        } else if self.stage_split_active(cx, width, height) {
-            StageMode::WideSplit
-        } else if self.compact_lyrics_visible(cx) {
-            StageMode::CompactLyrics
-        } else {
-            StageMode::CompactArt
-        }
+        let context = immersive_layout::LayoutContext {
+            width,
+            height,
+            safe_area: crate::responsive::SafeArea::current(),
+            force_portrait: self.force_portrait,
+            has_lyrics: self.lyric_view.read(cx).has_lyrics(),
+        };
+        context.resolve(self.stage_view).stage_mode()
     }
 
     /// 请求退出沉浸层：先播完反向收起动画，落点与 Dock 重合后才真正卸载。
@@ -524,7 +547,7 @@ impl ChordialApp {
             .unwrap_or((0.0, 0.0));
         let p = p.clamp(0.0, 1.0);
         self.sheet_drag = None;
-        self.motion.dock = Some(self.motion_tuning.spring(
+        self.motion.dock = Some(current_tuning(cx).spring(
             Duration::from_secs_f32(Self::COLLAPSE_MS / 1000.0),
             p,
             1.0,
@@ -534,7 +557,7 @@ impl ChordialApp {
             PROGRESS_TOL.1,
         ));
         self.motion.dock_collapsing = true;
-        self.portrait_transition = None;
+        self.stage_transition = None;
         let mode = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
         self.request_stage_to(self.source_stage_mode(), mode, now, cx);
         // 收起期间不再展示顶部提示胶囊，让它随控件一起淡出。
@@ -555,8 +578,7 @@ impl ChordialApp {
         self.motion.hint = None;
         self.immersive_hint_at = None;
         self.force_portrait = false;
-        self.portrait_page = PortraitPage::Art;
-        self.portrait_transition = None;
+        self.stage_transition = None;
         self.stage_view_menu_open = false;
         self.stage_chrome_hidden = false;
         self.stage_chrome_at = Instant::now();
@@ -564,30 +586,14 @@ impl ChordialApp {
         self.stage_last_input_at = Instant::now();
         self.stage_last_pointer = None;
         self.hide_drawer_now();
-        self.wide_lyrics_hidden = false;
-        self.compact_lyrics_open = false;
         self.motion.stage = None;
         self.stage_request = None;
+        self.source_stage_transition = None;
+        self.shared_stage_content = None;
         self.motion.portrait = None;
         self.motion.eq_enter = None;
-        let theme = Theme::get(cx).clone();
-        self.lyric_view.update(cx, |view, _| {
-            view.set_text_visible(true);
-            view.set_click_seek_enabled(true);
-            // 非沉浸页面按自身容器尺寸布局；纯背景层不预热不可见歌词。
-            view.set_layout_when_hidden(false);
-            view.set_background_visible(true);
-            view.set_background_bounds(None);
-            view.set_colors(LyricRenderColors {
-                text: theme.text,
-                translation: theme.text,
-                overlay: theme.overlay,
-                interlude_dot: theme.text,
-                fallback_background: theme.bg,
-                glow: theme.playing,
-            });
-            view.set_text_style(compact_lyric_style(&theme, self.lyric_sweep_fade_em));
-        });
+        self.phone_backdrop = PhoneBackdrop::Off;
+        self.apply_lyric_presentation(cx);
     }
 }
 

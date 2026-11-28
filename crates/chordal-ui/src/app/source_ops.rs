@@ -32,10 +32,6 @@ impl ChordialApp {
         }
     }
 
-    pub(super) fn source_config(&self, id: &SourceId) -> Option<&SourceInstanceConfig> {
-        self.source_configs.iter().find(|source| source.id == id.0)
-    }
-
     pub(super) fn source_config_by_id(&self, id: &str) -> Option<&SourceInstanceConfig> {
         self.source_configs.iter().find(|source| source.id == id)
     }
@@ -51,10 +47,6 @@ impl ChordialApp {
             return SourceStatus::Registered;
         }
         self.registry.status(id).unwrap_or(SourceStatus::Registered)
-    }
-
-    pub(super) fn source_is_healthy(&self, id: &SourceId) -> bool {
-        self.source_is_enabled(id) && self.registry.get(id).is_some()
     }
 
     pub(super) fn enabled_local_sources(
@@ -587,6 +579,35 @@ impl ChordialApp {
         self.replace_source_config(config, cx);
     }
 
+    /// Android SAF 目录选择结果：加到第一个本地源并立即重扫。
+    #[cfg(target_os = "android")]
+    pub(super) fn add_music_root_from_picker(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .source_configs
+            .iter()
+            .find(|source| source.is_local())
+            .map(|source| SourceId(source.id.clone()))
+        else {
+            return;
+        };
+        let Some(mut config) = self.source_config_by_id(&id.0).cloned() else {
+            return;
+        };
+        let Some(local) = config.local.as_mut() else {
+            return;
+        };
+        let root = PathBuf::from(&path);
+        if local.roots.iter().any(|existing| existing == &root) {
+            return;
+        }
+        local.roots.push(root);
+        self.replace_source_config(config, cx);
+        self.phone_page = PhonePage::Browse;
+        self.view_tab = ViewTab::Library;
+        self.status_message = Some(format!("已添加音乐目录：{path}"));
+        cx.notify();
+    }
+
     pub(super) fn remove_source_root(
         &mut self,
         id: &SourceId,
@@ -762,7 +783,7 @@ impl ChordialApp {
         if self
             .source_feed_detail
             .as_ref()
-            .is_some_and(|detail| &detail.source != &id)
+            .is_some_and(|detail| detail.source != id)
         {
             self.source_feed_detail = None;
         }

@@ -1,5 +1,3 @@
-#![allow(clippy::chunks_exact_to_as_chunks)]
-
 //! AMLL 歌词背景渲染器的 Rust/gpui 等价实现。
 //!
 //! 行为参考 AMLL `bg-render/*`（GPL-3.0），本文件为独立实现，未复制源码。
@@ -723,10 +721,14 @@ impl MeshGradientRenderer {
         // 设置除数就是唯一的光栅尺寸依据。先取整到像素，再保留渲染所需的
         // 最小 2×2；不能套像素预算或按耗时继续缩小，否则 ÷1/÷2 会悄悄
         // 变成更大的有效除数，用户看到的清晰度与设置不一致。
-        let w = ((self.viewport_w as f32) * self.render_scale).ceil() as usize;
-        let h = ((self.viewport_h as f32) * self.render_scale).ceil() as usize;
-        self.raster_w = w.max(2);
-        self.raster_h = h.max(2);
+        // 软件光栅要求至少 2×2。钳制必须发生在计算 `raster_len` **之前**：
+        // 旧实现用未钳制的 w/h 算长度（viewport 127×1、除数 1 时只有 508 字节），
+        // 却按 `raster_w=127`、`raster_h=2` 写入，直接越界 panic。窗口拖到极窄/
+        // 极矮或沉浸页收起过程中都可能出现这种尺寸。
+        let w = (((self.viewport_w as f32) * self.render_scale).ceil() as usize).max(2);
+        let h = (((self.viewport_h as f32) * self.render_scale).ceil() as usize).max(2);
+        self.raster_w = w;
+        self.raster_h = h;
 
         // 光栅像素太少时，先做一次 Cubic 重建再交给 GPU 拉伸。
         // 展示预算与光栅预算相互独立：大除数下一张 ~480×270 的重建图
@@ -734,8 +736,7 @@ impl MeshGradientRenderer {
         let raster_pixels = w.saturating_mul(h) as f32;
         let factor = (MAX_PRESENT_PIXELS as f32 / raster_pixels)
             .sqrt()
-            .min(MAX_UPSCALE)
-            .max(1.0);
+            .clamp(1.0, MAX_UPSCALE);
         let mut pw = ((w as f32 * factor).round() as usize).max(w);
         let mut ph = ((h as f32 * factor).round() as usize).max(h);
         // 四舍五入可能略微越过预算，等比缩回一档即可；最多两次迭代。
@@ -820,7 +821,7 @@ impl MeshGradientRenderer {
         // 此时 fade=0，若继续走下面的 retain，会把刚加入、alpha 仍为 0 的
         // 新封面直接裁掉。旧封面随后淡出，`layers` 清空后背景就永久黑屏，
         // 直到下一次换封面（表现为切歌后 0.42s 淡出、之后全黑）。
-        if !(dt_ms > 0.0) {
+        if dt_ms <= 0.0 || dt_ms.is_nan() {
             return;
         }
         self.reactive_time = (self.reactive_time + dt_ms * 0.001).rem_euclid(10_000.0);
@@ -903,10 +904,10 @@ impl MeshGradientRenderer {
             // 暂停时没有时间推进交叉淡入。若新封面刚加入、alpha 仍为 0，
             // 直接用 alpha=0 光栅化会得到一帧全透明图（停在黑色底上），
             // 且暂停期间不会再有帧把它补上。按完成态显示更符合预期。
-            if let Some(top) = self.layers.iter_mut().rev().find(|layer| !layer.fading_out) {
-                if top.alpha <= 0.0 {
-                    top.alpha = 1.0;
-                }
+            if let Some(top) = self.layers.iter_mut().rev().find(|layer| !layer.fading_out)
+                && top.alpha <= 0.0
+            {
+                top.alpha = 1.0;
             }
         }
         if self.fps > 0 && !self.needs_clear {
@@ -970,7 +971,7 @@ impl MeshGradientRenderer {
                 self.frame_time,
                 controls,
             );
-            blend_over(&mut self.raster, &mut self.scratch);
+            blend_over(&mut self.raster, &self.scratch);
             used += (self.raster_w * self.raster_h) as u64;
         }
         scope.finish(used);
@@ -1059,7 +1060,7 @@ impl CssBackgroundRenderer {
 
 /// react-full `LyricBackgroundRenderer` 配置类型对应的运行时包装。
 pub enum LyricBackgroundRenderer {
-    Mesh(MeshGradientRenderer),
+    Mesh(Box<MeshGradientRenderer>),
     Css(CssBackgroundRenderer),
     None,
 }
@@ -1067,7 +1068,7 @@ pub enum LyricBackgroundRenderer {
 impl LyricBackgroundRenderer {
     pub fn new(kind: BackgroundRendererKind) -> Self {
         match kind {
-            BackgroundRendererKind::MeshGradient => Self::Mesh(MeshGradientRenderer::new()),
+            BackgroundRendererKind::MeshGradient => Self::Mesh(Box::default()),
             BackgroundRendererKind::Css => {
                 Self::Css(CssBackgroundRenderer::new(gpui::rgb(0x111111).into()))
             }

@@ -32,126 +32,10 @@ impl ChordialApp {
             })
         });
 
-        // 设置面板的路径输入框：回车即应用。
-        let settings_cache_input = cx.new(|cx| {
-            let mut s = InputState::new(cx);
-            s.set_placeholder("对象缓存目录");
-            s.set_content(cfg.cache_dir.display().to_string(), cx);
-            s
-        });
-        let weak_cache_dir = weak_self.clone();
-        let settings_cache_view = cx.new(|cx| {
-            InputView::new(settings_cache_input.clone(), cx)
-                .with_id("settings-cache-dir")
-                .on_submit(move |text, _window, cx| {
-                    let _ = weak_cache_dir.update(cx, |app, cx| app.apply_cache_dir(text, cx));
-                })
-        });
-        let settings_download_input = cx.new(|cx| {
-            let mut s = InputState::new(cx);
-            s.set_placeholder("下载目录");
-            s.set_content(cfg.download_dir.display().to_string(), cx);
-            s
-        });
-        let weak_download_dir = weak_self.clone();
-        let settings_download_view = cx.new(|cx| {
-            InputView::new(settings_download_input.clone(), cx)
-                .with_id("settings-download-dir")
-                .on_submit(move |text, _window, cx| {
-                    let _ =
-                        weak_download_dir.update(cx, |app, cx| app.apply_download_dir(text, cx));
-                })
-        });
-
-        // 五路频段与内部控制点：每个频段两个频率输入和一个编号列表。
+        // 五路频段与内部控制点映射由设置中心维护，启动时同步给播放器。
         let audio_band_ranges = cfg.audio_band_ranges.sanitized();
         let audio_band_controls = cfg.audio_band_controls.sanitized();
         player.set_audio_band_ranges(audio_band_ranges);
-        const BAND_LOW_IDS: [&str; 5] = [
-            "settings-band-rumble-low",
-            "settings-band-kick-low",
-            "settings-band-vocals-low",
-            "settings-band-instruments-low",
-            "settings-band-air-low",
-        ];
-        const BAND_HIGH_IDS: [&str; 5] = [
-            "settings-band-rumble-high",
-            "settings-band-kick-high",
-            "settings-band-vocals-high",
-            "settings-band-instruments-high",
-            "settings-band-air-high",
-        ];
-        const BAND_CONTROL_IDS: [&str; 5] = [
-            "settings-band-rumble-controls",
-            "settings-band-kick-controls",
-            "settings-band-vocals-controls",
-            "settings-band-instruments-controls",
-            "settings-band-air-controls",
-        ];
-        let mut settings_audio_low_inputs = Vec::with_capacity(5);
-        let mut settings_audio_low_views = Vec::with_capacity(5);
-        let mut settings_audio_high_inputs = Vec::with_capacity(5);
-        let mut settings_audio_high_views = Vec::with_capacity(5);
-        let mut settings_audio_control_inputs = Vec::with_capacity(5);
-        let mut settings_audio_control_views = Vec::with_capacity(5);
-        for (index, kind) in AudioBandKind::ALL.into_iter().enumerate() {
-            let range = audio_band_ranges.get(kind);
-            let low_input = cx.new(|cx| {
-                let mut state = InputState::new(cx);
-                state.set_placeholder("下限 Hz");
-                state.set_content(format!("{:.0}", range.low_hz), cx);
-                state
-            });
-            let weak_low = weak_self.clone();
-            let low_view = cx.new(|cx| {
-                InputView::new(low_input.clone(), cx)
-                    .with_id(BAND_LOW_IDS[index])
-                    .on_submit(move |_text, _window, cx| {
-                        let _ = weak_low.update(cx, |app, cx| app.apply_audio_band(index, cx));
-                    })
-            });
-            let high_input = cx.new(|cx| {
-                let mut state = InputState::new(cx);
-                state.set_placeholder("上限 Hz");
-                state.set_content(format!("{:.0}", range.high_hz), cx);
-                state
-            });
-            let weak_high = weak_self.clone();
-            let high_view = cx.new(|cx| {
-                InputView::new(high_input.clone(), cx)
-                    .with_id(BAND_HIGH_IDS[index])
-                    .on_submit(move |_text, _window, cx| {
-                        let _ = weak_high.update(cx, |app, cx| app.apply_audio_band(index, cx));
-                    })
-            });
-            let control_input = cx.new(|cx| {
-                let mut state = InputState::new(cx);
-                state.set_placeholder("如 7,8,12,13");
-                state.set_content(audio_band_controls.get(kind).display(), cx);
-                state
-            });
-            let weak_controls = weak_self.clone();
-            let control_view = cx.new(|cx| {
-                InputView::new(control_input.clone(), cx)
-                    .with_id(BAND_CONTROL_IDS[index])
-                    .on_submit(move |_text, _window, cx| {
-                        let _ = weak_controls
-                            .update(cx, |app, cx| app.apply_audio_band_controls(index, cx));
-                    })
-            });
-            settings_audio_low_inputs.push(low_input);
-            settings_audio_low_views.push(low_view);
-            settings_audio_high_inputs.push(high_input);
-            settings_audio_high_views.push(high_view);
-            settings_audio_control_inputs.push(control_input);
-            settings_audio_control_views.push(control_view);
-        }
-        let settings_audio_low_inputs = settings_audio_low_inputs.try_into().unwrap();
-        let settings_audio_low_views = settings_audio_low_views.try_into().unwrap();
-        let settings_audio_high_inputs = settings_audio_high_inputs.try_into().unwrap();
-        let settings_audio_high_views = settings_audio_high_views.try_into().unwrap();
-        let settings_audio_control_inputs = settings_audio_control_inputs.try_into().unwrap();
-        let settings_audio_control_views = settings_audio_control_views.try_into().unwrap();
 
         // 音源管理二级编辑页的输入框。
         let source_edit_name_input = cx.new(|cx| {
@@ -347,14 +231,6 @@ impl ChordialApp {
             settings_open: false,
             settings_gen: 0,
             settings_view,
-            settings_cache_view,
-            settings_download_view,
-            settings_audio_low_inputs,
-            settings_audio_low_views,
-            settings_audio_high_inputs,
-            settings_audio_high_views,
-            settings_audio_control_inputs,
-            settings_audio_control_views,
             source_edit_name_input,
             source_edit_name_view,
             source_edit_url_input,
@@ -458,7 +334,8 @@ impl ChordialApp {
             motion: crate::motion::MotionSystem::default(),
             stage_measurements: crate::app::stage_measure::StageMeasurements::default(),
             stage_request: None,
-            motion_tuning: crate::motion::current_tuning(cx),
+            source_stage_transition: None,
+            shared_stage_content: None,
             immersive_hint_at: None,
             ui_anim_enter: None,
             ui_anim_play: None,
@@ -470,13 +347,10 @@ impl ChordialApp {
             quality_dialog_open: false,
             bench_anim: std::env::var_os("CHORDIAL_BENCH_ANIM").is_some(),
             force_portrait: false,
-            portrait_page: PortraitPage::Art,
-            portrait_transition: None,
+            stage_transition: None,
             portrait_toast: None,
             drawer_open: false,
             drawer_page: DrawerPage::Root,
-            wide_lyrics_hidden: false,
-            compact_lyrics_open: false,
             stage_view: StageView::Lyrics,
             stage_view_menu_open: false,
             stage_last_input_at: Instant::now(),
@@ -492,7 +366,6 @@ impl ChordialApp {
             main_page_scroll: gpui::ScrollHandle::new(),
             now_scroll: gpui::ScrollHandle::new(),
             search_route_cache: RefCell::new(None),
-            search_source_counts: RefCell::new(None),
             collection_route_cache: RefCell::new(None),
             row_text_cache: RefCell::new(None),
             track_covers: Arc::new(std::sync::Mutex::new(TrackCovers::new())),
@@ -529,6 +402,17 @@ impl ChordialApp {
         // 诊断 / 截图：启动即打开均衡器。
         if std::env::var_os("CHORDIAL_START_EQ").is_some() {
             app.open_eq(cx);
+        }
+        // Android：系统目录选择器（SAF）的结果通过 JNI 通道送到这里。
+        #[cfg(target_os = "android")]
+        if let Some(mut roots) = crate::android::take_music_root_receiver() {
+            cx.spawn(async move |weak, cx| {
+                use futures::StreamExt as _;
+                while let Some(path) = roots.next().await {
+                    let _ = weak.update(cx, |app, cx| app.add_music_root_from_picker(path, cx));
+                }
+            })
+            .detach();
         }
         app
     }
@@ -583,7 +467,7 @@ impl ChordialApp {
                             // AMLL 的播放/暂停 SVG 在状态切换时重新挂载，因此
                             // pressed 回弹与图标交换必须同帧发生。
                             if was_playing != is_playing {
-                                app.start_cover_scale_anim(cover_from, is_playing);
+                                app.start_cover_scale_anim(cover_from, is_playing, cx);
                                 if app.immersive {
                                     app.ui_anim_play = Some(Instant::now());
                                 }
@@ -622,7 +506,7 @@ impl ChordialApp {
         let cover_from = self.cover_scale_now(Instant::now());
         self.player_status = status;
         if was_playing != is_playing {
-            self.start_cover_scale_anim(cover_from, is_playing);
+            self.start_cover_scale_anim(cover_from, is_playing, cx);
             if self.immersive {
                 // AMLL 的播放/暂停 SVG 在状态切换时重新挂载，pressed 回弹与
                 // 图标交换必须在同一帧发生。
@@ -764,6 +648,11 @@ impl ChordialApp {
 
     #[cfg(not(target_os = "windows"))]
     pub(super) fn window_drag_area<E: gpui::InteractiveElement>(element: E) -> E {
+        // 移动端没有可拖动的窗口：不加拖动热区，也不改变光标，
+        // 否则标题栏会变成一个吞点击的透明层。
+        if crate::MOBILE_SHELL {
+            return element;
+        }
         element.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
             window.start_window_move();
         })
@@ -771,6 +660,10 @@ impl ChordialApp {
 
     /// 无边框窗口的 8 个 resize 热区；Wayland 下由 compositor 执行交互缩放。
     pub(super) fn resize_handles() -> Vec<AnyElement> {
+        // 移动端窗口由系统管理，没有交互缩放。
+        if crate::MOBILE_SHELL {
+            return Vec::new();
+        }
         let edge = |id: &'static str,
                     edge: ResizeEdge,
                     style: CursorStyle,
@@ -903,44 +796,9 @@ impl ChordialApp {
         };
         self.appearance = mode;
         Theme::for_mode(mode).set_global(cx);
-        // 歌词 view 的颜色/字体在构造时缓存，切换主题后需要重放。
-        if self.phone_backdrop != PhoneBackdrop::Off {
-            // 手机播放页的背景与文字是「封面驱动 + 白色」，不跟随明暗
-            // 主题；重放主题样式会把它变回面板色，必须重新套用手机样式。
-            self.phone_backdrop = PhoneBackdrop::Off;
-            self.sync_phone_backdrop(cx);
-        } else {
-            let theme = Theme::get(cx).clone();
-            // 沉浸层的字号/字重与面板不同；主题切换时必须按当前模式重放，
-            // 否则沉浸层会被换成面板样式（字体高度/行高看起来会突然变化）。
-            let style = if self.immersive {
-                immersive_lyric_style(
-                    self.viewport_width,
-                    self.viewport_height,
-                    self.lyric_sweep_fade_em,
-                )
-            } else {
-                compact_lyric_style(&theme, self.lyric_sweep_fade_em)
-            };
-            let view = self.lyric_view.clone();
-            view.update(cx, |view, _| {
-                view.set_colors(LyricRenderColors {
-                    text: theme.text,
-                    translation: theme.text_dim,
-                    overlay: theme.overlay,
-                    interlude_dot: theme.text,
-                    fallback_background: theme.bg,
-                    glow: theme.playing,
-                });
-                view.set_text_style(style);
-                view.set_background_kind(if theme.is_dark() {
-                    BackgroundRendererKind::MeshGradient
-                } else {
-                    BackgroundRendererKind::Css
-                });
-                view.set_background_color(theme.bg);
-            });
-        }
+        crate::set_system_bars_dark(mode == Appearance::Dark);
+        // 歌词 view 的颜色/字体在构造时缓存，切换主题后按当前路由统一重放。
+        self.apply_lyric_presentation(cx);
         let mut cfg = self.config.clone();
         cfg.appearance = mode;
         self.commit_config(&cfg);

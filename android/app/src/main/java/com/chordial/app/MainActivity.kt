@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,6 +16,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -41,7 +44,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        // 沉浸式：内容铺满整个屏幕（状态栏/导航栏/刘海之下），由 Rust 侧
+        // 读取安全区后给顶栏与底部控件加内边距；系统栏本身保持透明。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            // 默认深色主题：浅色图标。
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         root = FrameLayout(this)
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
@@ -57,17 +78,37 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         root.addView(imeProxy, FrameLayout.LayoutParams(1, 1))
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            // 键盘弹出时把内容顶上去：用 ime inset 扩展底部 padding，
-            // 触发 surfaceChanged，gpui 会按新高度重排。
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            // 键盘仍然用根 padding 挤压 Surface（gpui 按新高度重排）；
+            // 键盘弹出时导航栏被盖住，底部安全区归零，避免重复留白。
+            view.setPadding(0, 0, 0, ime.bottom)
+            val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+            val bottom = if (ime.bottom > 0) 0f else bars.bottom / density
+            NativeBridge.setSafeArea(
+                bars.top / density,
+                bottom,
+                bars.left / density,
+                bars.right / density,
+            )
             insets
         }
         requestRuntimePermissions()
         startPlaybackService()
         NativeBridge.setStorageDirs(filesDir.absolutePath, cacheDir.absolutePath)
         NativeBridge.start(this)
+    }
+
+    /** 由 Rust 侧在主题切换时调用：决定系统栏图标深浅。 */
+    fun setSystemBarsDark(dark: Boolean) {
+        runOnUiThread {
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
     }
 
     override fun onResume() {
@@ -138,7 +179,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             if (event.action == KeyEvent.ACTION_DOWN) NativeBridge.back()
             return true
         }
-        android.util.Log.d("ChordialKey", "code=${event.keyCode} action=${event.action}")
         NativeBridge.key(event.keyCode, event.action, event.metaState)
         return true
     }
@@ -149,9 +189,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     /** 由 Rust 侧（gpui `update_ime_position` / 失焦帧）调用。 */
-    fun setImeVisible(visible: Boolean) {
-        runOnUiThread {
-            android.util.Log.d("ChordialIme", "visible=$visible")
+    fun setImeVisible(visible: Boolean) {        runOnUiThread {
             val imm = getSystemService(InputMethodManager::class.java) ?: return@runOnUiThread
             if (visible) {
                 imeProxy.requestFocus()
@@ -193,6 +231,55 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    /** 由 Rust 侧（空库页的“选择音乐文件夹”）调用：打开 SAF 目录选择器。 */
+    fun pickMusicFolder() {
+        runOnUiThread {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                )
+            }
+            startActivityForResult(intent, PICK_MUSIC_DIR)
+        }
+    }
+
+    @Deprecated("Activity result API", ReplaceWith("ActivityResultLauncher"))
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_MUSIC_DIR || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+
+        // 只支持内部存储（primary）的目录：Document id 形如 "primary:Music/Albums"，
+        // 映射到 /storage/emulated/0/Music/Albums。其它 provider 无法用文件路径扫描。
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val relative = docId
+            ?.takeIf { it.startsWith("primary:") }
+            ?.removePrefix("primary:")
+            ?.trim('/')
+            .orEmpty()
+        if (docId == null || !docId.startsWith("primary:")) {
+            Toast.makeText(
+                this,
+                "暂不支持该位置，请选择内部存储中的目录",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val path = if (relative.isEmpty()) {
+            "/storage/emulated/0"
+        } else {
+            "/storage/emulated/0/$relative"
+        }
+        NativeBridge.addMusicRoot(path)
+    }
+
     /** 后台播放保活：前台服务在应用退到后台后维持进程与音频线程。 */
     private fun startPlaybackService() {
         val intent = Intent(this, PlaybackService::class.java)
@@ -208,5 +295,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private companion object {
         const val PERMISSION_REQUEST = 100
+        const val PICK_MUSIC_DIR = 101
     }
 }

@@ -99,24 +99,25 @@ pub(super) fn stage_controls_layout(
 /// `render_compact_art` 据此绘制控件，`render_immersive_compact` 据此计算
 /// 顶部把手与整组闲置居中的位移；两处必须共用同一份公式，否则把手会与
 /// 进度条脱节。
-fn compact_art_controls_layout(
+fn compact_art_controls_layout_in(
     width: f32,
     height: f32,
-    viewport_width: f32,
     left: f32,
     cover: f32,
+    safe: crate::responsive::SafeArea,
 ) -> StageControlsLayout {
-    // 窄布局的底栏不使用 lyric_pad，传 0 与渲染路径等价。
-    let bottom_rect = stage_bottom_rect(width, height, false, 0.0);
+    let content_w = (width - safe.left - safe.right).max(1.0);
+    let content_h = (height - safe.top - safe.bottom).max(1.0);
+    let bottom_rect = crate::layout_morph::stage_bottom_rect_in(width, height, false, 0.0, safe);
     let art_bottom = StageRect {
         x: left,
         y: bottom_rect.y,
         w: cover,
         h: bottom_rect.h,
     };
-    let controls_top = COMPACT_TOP + cover + COMPACT_COVER_GAP;
+    let controls_top = safe.top + COMPACT_TOP + cover + COMPACT_COVER_GAP;
     let controls_h = (art_bottom.y - controls_top).max(0.0);
-    let volume_h = if stage_volume_visible(height) {
+    let volume_h = if stage_volume_visible(content_h) {
         STAGE_VOLUME_H
     } else {
         0.0
@@ -125,7 +126,7 @@ fn compact_art_controls_layout(
     stage_controls_layout(
         controls_top,
         controls_h,
-        amll_info_height(viewport_width, height),
+        amll_info_height(content_w, content_h),
         gap_count,
         left,
         cover,
@@ -253,30 +254,46 @@ fn vertical_lyrics_geometry(width: f32, height: f32) -> VerticalLyricsGeometry {
     }
 }
 
-/// 竖屏歌词底部 `mask-image` 的渐隐高度（相对歌词容器高度）。
-/// 进度条在闲置态也保留，因此遮罩不再随控件显隐倍率归零。
-pub(super) fn compact_lyric_bottom_mask(width: f32, height: f32) -> f32 {
-    let g = vertical_lyrics_geometry(width, height);
+fn vertical_lyrics_geometry_in(
+    width: f32,
+    height: f32,
+    safe: crate::responsive::SafeArea,
+) -> VerticalLyricsGeometry {
+    let content_w = (width - safe.left - safe.right).max(1.0);
+    let content_h = (height - safe.top - safe.bottom).max(1.0);
+    let mut geometry = vertical_lyrics_geometry(content_w, content_h);
+    geometry.left += safe.left;
+    geometry.header_left += safe.left;
+    geometry.header_top += safe.top;
+    geometry.controls_top += safe.top;
+    geometry.lyric_top += safe.top;
+    geometry.lyric_bottom += safe.top;
+    geometry
+}
+
+pub(super) fn compact_lyric_bottom_mask_in(
+    width: f32,
+    height: f32,
+    safe: crate::responsive::SafeArea,
+) -> f32 {
+    let g = vertical_lyrics_geometry_in(width, height, safe);
     ((height - g.controls_top + 8.0) / height.max(1.0)).clamp(0.0, 1.0)
 }
 
-/// 竖屏歌词的底部控件几何。
-///
-/// 渲染路径（`amll_vertical_lyrics_column`）与闲置态的「歌词唤醒捕获层」
-/// 必须共用同一份进度条矩形：进度条在闲置态保持可拖动，捕获层要在它上面
-/// 留出空洞，不能把第一次点击吃掉。
-fn vertical_lyrics_controls_layout(
+fn vertical_lyrics_controls_layout_in(
     width: f32,
     height: f32,
     viewport_width: f32,
     viewport_height: f32,
+    safe: crate::responsive::SafeArea,
 ) -> (VerticalLyricsGeometry, StageControlsLayout) {
-    let g = vertical_lyrics_geometry(width, height);
-    let base_bottom = stage_bottom_rect(
+    let g = vertical_lyrics_geometry_in(width, height, safe);
+    let base_bottom = crate::layout_morph::stage_bottom_rect_in(
         width,
         height,
         false,
         stable_lyric_pad(viewport_width, viewport_height),
+        safe,
     );
     let bottom_rect = StageRect {
         x: g.left,
@@ -340,6 +357,7 @@ impl ChordialApp {
     }
 
     /// 只有曲目信息与右侧圆钮（封面态放在大封面下方）。
+    #[allow(clippy::too_many_arguments)] // 几何、交互开关与绘制上下文共同决定这一行。
     pub(super) fn amll_info_row(
         &self,
         width: f32,
@@ -380,7 +398,7 @@ impl ChordialApp {
                     white,
                 ))
                 .into_any_element();
-            if interactive && !self.stage_chrome_hidden {
+            if interactive && !hide_text && !self.stage_chrome_hidden {
                 let weak = weak.clone();
                 crate::bubble::bubble_button(
                     crate::bubble::BubbleStyle::on_dark(Theme::get(cx).font_family.clone()),
@@ -394,7 +412,7 @@ impl ChordialApp {
                     move |_, _, cx| {
                         let _ = weak.update(cx, |app, cx| {
                             if back {
-                                app.set_portrait_page(PortraitPage::Art, cx);
+                                app.set_stage_view(StageView::MainOnly, cx);
                             } else {
                                 app.open_drawer(cx);
                             }
@@ -594,17 +612,26 @@ impl ChordialApp {
             &[(0, MeasurePart::Cover)],
         );
         let info_font = (height * 0.02).max(16.0);
-        let info = div().w(px(column_w)).child(self.amll_info_row(
-            column_w,
-            info_font,
-            height,
-            false,
-            menu_interactive,
-            shared_hidden,
-            visual,
-            window,
-            cx,
-        ));
+        // 移动端曲名/艺人已经在播放页顶栏，封面上方不再重复一份，
+        // 「更多」圆钮也移到顶栏右侧。
+        let info = if crate::MOBILE_SHELL && !self.immersive {
+            div().into_any_element()
+        } else {
+            div()
+                .w(px(column_w))
+                .child(self.amll_info_row(
+                    column_w,
+                    info_font,
+                    height,
+                    false,
+                    menu_interactive,
+                    shared_hidden,
+                    visual,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        };
         div()
             .w(px(column_w))
             .flex()
@@ -738,13 +765,20 @@ impl ChordialApp {
         self.render_shared_stage_colored(geometry, white.opacity(0.9), white.opacity(0.45))
     }
 
+    fn shared_content_snapshot(&self) -> Arc<SharedStageContent> {
+        self.shared_stage_content
+            .clone()
+            .unwrap_or_else(|| self.capture_shared_stage_content())
+    }
+
     fn shared_stage_cover(&self, geometry: StageGeometry) -> AnyElement {
         let white = gpui::white();
         let theme = Theme::dark();
+        let content = self.shared_content_snapshot();
         let cover_size = geometry.cover.w.max(1.0);
         crate::widgets::cover_plain(
             &theme,
-            self.cover_image.clone(),
+            content.cover.clone(),
             cover_size,
             geometry.cover_radius,
             crate::icons::icon(
@@ -802,16 +836,19 @@ impl ChordialApp {
         artist_color: gpui::Hsla,
     ) -> AnyElement {
         let cover = self.shared_stage_cover(geometry);
+        let content = self.shared_content_snapshot();
         let text = Self::shared_stage_text(
             geometry,
-            SharedString::from(self.current_title_text()),
-            SharedString::from(self.current_artist_text()),
+            SharedString::from(content.title.clone()),
+            SharedString::from(content.artist.clone()),
             title_color,
             artist_color,
         );
         div()
+            .id("immersive-shared-stage")
             .absolute()
             .inset_0()
+            .opacity(geometry.opacity)
             .child(
                 div()
                     .absolute()
@@ -844,19 +881,26 @@ impl ChordialApp {
         dock_p: f32,
     ) -> AnyElement {
         let cover = self.shared_stage_cover(geometry);
-        let (dock_title, dock_artist) = self.dock_track_text();
+        let content = self.shared_content_snapshot();
         let page_text = Self::shared_stage_text(
             geometry,
-            SharedString::from(self.current_title_text()),
-            SharedString::from(self.current_artist_text()),
+            SharedString::from(content.title.clone()),
+            SharedString::from(content.artist.clone()),
             title_color,
             artist_color,
         );
-        let dock_text =
-            Self::shared_stage_text(geometry, dock_title, dock_artist, title_color, artist_color);
+        let dock_text = Self::shared_stage_text(
+            geometry,
+            SharedString::from(content.title.clone()),
+            SharedString::from(content.dock_artist.clone()),
+            title_color,
+            artist_color,
+        );
         div()
+            .id("immersive-shared-stage")
             .absolute()
             .inset_0()
+            .opacity(geometry.opacity)
             .child(
                 div()
                     .absolute()
@@ -954,24 +998,25 @@ impl ChordialApp {
     ) -> AnyElement {
         let white = gpui::white();
         let now = Instant::now();
-        // 同一列宽供封面、信息、进度、传输、音量与 Dock 使用。
-        let content_w = compact_content_w(width, height);
         let enter = self
             .motion
             .portrait_enter
             .as_ref()
             .map(|spring| spring.value(now).clamp(0.0, 1.0))
             .unwrap_or(1.0);
-        let page = self.portrait_page;
+        let view = self.stage_view;
+        let layout = self.immersive_layout(cx);
+        let context = self.immersive_layout_context(cx);
         let transition = self
-            .portrait_transition
-            .filter(|t| !t.done(now) && !t.held());
+            .stage_transition
+            .filter(|t| !t.done(now) && !t.held())
+            .filter(|t| context.resolve(t.from).is_compact() && context.resolve(t.to).is_compact());
         let preparing = self.stage_request.is_some()
             || self
-                .portrait_transition
+                .stage_transition
                 .as_ref()
                 .is_some_and(|transition| transition.held());
-        let stage = if let Some(request) = self.stage_request {
+        let stage = if let Some(request) = self.stage_request.as_ref() {
             (!request.from_mode.is_source() && !request.to_mode.is_source()).then_some(request.from)
         } else {
             self.motion
@@ -981,8 +1026,19 @@ impl ChordialApp {
                 .map(|motion| motion.sample(now))
                 .or_else(|| {
                     transition.as_ref().and_then(|_| {
-                        self.stage_measurements
-                            .cached(self.immersive_stage_mode(cx, width, height))
+                        let mode = self.immersive_stage_mode(cx, width, height);
+                        let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
+                        let idle_shift = 1.0 - self.stage_chrome_visibility(now);
+                        // 不能用 `cached(mode)`：窗口缩放后它会返回旧尺寸的
+                        // 几何，页头封面/标题会停在上一帧的位置。
+                        self.stage_measurements.cached_current(
+                            mode,
+                            width,
+                            height,
+                            context.safe_area,
+                            cover_scale,
+                            idle_shift,
+                        )
                     })
                 })
         }
@@ -991,12 +1047,12 @@ impl ChordialApp {
         // 布局 2 的歌词文字：用户在右下角/抽屉里打开后，歌词铺满整窗，
         // 播放列让位（与 AMLL 竖向布局「歌词打开时隐藏传输控件」一致）。
         // 页面切换期间先隐藏文字，避免歌词压在滑动中的队列页上。
-        let lyrics_on = self.compact_lyrics_visible(cx) && transition.is_none() && !self.eq_open;
+        let lyrics_on = layout.lyrics_visible() && transition.is_none() && !self.eq_open;
         // 竖屏歌词把当前行放进小封面顶栏与底部控件之间，而不是整窗 42%。
         // 这个位置只由窗口尺寸决定；闲置只淡出传输/音量/底栏（进度条保留），
         // 不改容器/行高/字号，也不改这里的值，歌词不会因此重新整形或跳动。
         let target_align = if lyrics_on {
-            let g = vertical_lyrics_geometry(width, height);
+            let g = vertical_lyrics_geometry_in(width, height, context.safe_area);
             ((g.lyric_top + (g.lyric_bottom - g.lyric_top) * 0.42) / height.max(1.0))
                 .clamp(0.02, 0.98)
         } else {
@@ -1033,8 +1089,10 @@ impl ChordialApp {
         // 下拉关闭手势。队列/更多页的页头有自己的可点元素，不铺拖动带。
         // Dock→全屏的位移由外层卡片承担，页面内部不再二次偏移。
         let sheet_offset = 0.0;
-        let art_page =
-            page == PortraitPage::Art && transition.is_none() && !preparing && !self.eq_open;
+        let art_page = layout == immersive_layout::ImmersiveLayout::CompactArt
+            && transition.is_none()
+            && !preparing
+            && !self.eq_open;
         let drag_band = art_page.then(|| {
             Self::window_drag_area(
                 div()
@@ -1043,25 +1101,27 @@ impl ChordialApp {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(COMPACT_TOP))
+                    .h(px(COMPACT_TOP + context.safe_area.top))
                     .cursor(CursorStyle::OpenHand),
             )
         });
         // 顶部把手命中区与封面同宽：蓝色封面区域整块都能下拉关闭，
         // 而不是只有中间 120px 的小白条。
-        let handle_w = compact_cover_size(width, height)
+        let handle_w = crate::layout_morph::compact_cover_size_in(width, height, context.safe_area)
             .min(width)
             .max(120.0_f32.min(width));
-        let handle_left = ((width - handle_w) / 2.0).max(0.0);
+        let available_w = (width - context.safe_area.left - context.safe_area.right).max(1.0);
+        let handle_left = context.safe_area.left + ((available_w - handle_w) / 2.0).max(0.0);
         // 竖屏封面态闲置后整组（把手 → 封面/信息 → 进度条）居中，把手跟
         // 播放列、进度条一起下移；竖屏歌词页的歌词带夹在顶栏与控件之间，
         // 平移会把顶栏压进歌词，因此只保留进度条、不参与整体平移。
-        let side_panel = matches!(self.stage_view, StageView::Queue | StageView::Audio);
+        let side_panel = matches!(view, StageView::Queue | StageView::Audio);
         let idle_shift = if art_page && !lyrics_on && !side_panel {
-            let cover = compact_cover_size(width, height);
-            let left = ((width - cover) / 2.0).max(0.0);
+            let cover =
+                crate::layout_morph::compact_cover_size_in(width, height, context.safe_area);
+            let left = context.safe_area.left + ((available_w - cover) / 2.0).max(0.0);
             let layout =
-                compact_art_controls_layout(width, height, self.viewport_width, left, cover);
+                compact_art_controls_layout_in(width, height, left, cover, context.safe_area);
             self.stage_idle_shift(
                 now,
                 height,
@@ -1071,7 +1131,7 @@ impl ChordialApp {
         } else {
             0.0
         };
-        let handle_top = idle_shift;
+        let handle_top = context.safe_area.top + idle_shift;
         let dismiss_handle = art_page.then(|| {
             div()
                 .id("immersive-dismiss-handle-compact")
@@ -1111,11 +1171,12 @@ impl ChordialApp {
         // 进度条上下两块，给它留出完整的可操作条带；控件恢复后的下一次
         // 点击才交给歌词。
         if lyrics_on && self.stage_chrome_hidden {
-            let (_, controls) = vertical_lyrics_controls_layout(
+            let (_, controls) = vertical_lyrics_controls_layout_in(
                 width,
                 height,
                 self.viewport_width,
                 self.viewport_height,
+                context.safe_area,
             );
             let progress_top = controls.progress.y.clamp(0.0, height);
             let progress_bottom =
@@ -1159,17 +1220,7 @@ impl ChordialApp {
             .key_context("ChordialImmersive")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|app, _: &ExitImmersive, window, cx| {
-                if app.quality_dialog_open {
-                    app.quality_dialog_open = false;
-                } else if app.drawer_open {
-                    app.close_drawer(cx);
-                } else if app.eq_open {
-                    app.close_eq(cx);
-                } else {
-                    app.exit_immersive(cx);
-                }
-                window.focus(&app.focus_handle);
-                cx.notify();
+                app.handle_immersive_back(window, cx);
             }))
             .on_action(cx.listener(|app, _: &TogglePortrait, _, cx| {
                 app.exit_immersive(cx);
@@ -1190,14 +1241,12 @@ impl ChordialApp {
                 let y = f32::from(event.position.y);
                 match event.pressed_button {
                     Some(gpui::MouseButton::Left) => app.update_sheet_drag(y, cx),
-                    None => {
-                        if app
-                            .sheet_drag
-                            .as_ref()
-                            .is_some_and(|drag| !drag.animating(Instant::now()))
-                        {
-                            app.release_sheet_drag(y, height, cx);
-                        }
+                    None if app
+                        .sheet_drag
+                        .as_ref()
+                        .is_some_and(|drag| !drag.animating(Instant::now())) =>
+                    {
+                        app.release_sheet_drag(y, height, cx);
                     }
                     _ => {}
                 }
@@ -1217,16 +1266,15 @@ impl ChordialApp {
         if let Some(tr) = transition {
             let (from_off, from_o, to_off, to_o) = tr.frames(now, width, height);
             let (fx, fy) = match tr.kind {
-                crate::player_page::TransitionKind::Vertical => (0.0, from_off),
-                crate::player_page::TransitionKind::Fade => (0.0, 0.0),
+                immersive_layout::ContentTransitionKind::Vertical => (0.0, from_off),
+                immersive_layout::ContentTransitionKind::Fade => (0.0, 0.0),
             };
             let (tx, ty) = match tr.kind {
-                crate::player_page::TransitionKind::Vertical => (0.0, to_off),
-                crate::player_page::TransitionKind::Fade => (0.0, 0.0),
+                immersive_layout::ContentTransitionKind::Vertical => (0.0, to_off),
+                immersive_layout::ContentTransitionKind::Fade => (0.0, 0.0),
             };
-            let from = gpui::batch_layer(self.render_compact_page(
+            let from = gpui::batch_layer(self.render_compact_view(
                 tr.from,
-                content_w,
                 height,
                 width,
                 dock_opacity,
@@ -1235,9 +1283,8 @@ impl ChordialApp {
                 window,
                 cx,
             ));
-            let to = gpui::batch_layer(self.render_compact_page(
+            let to = gpui::batch_layer(self.render_compact_view(
                 tr.to,
-                content_w,
                 height,
                 width,
                 dock_opacity,
@@ -1267,9 +1314,8 @@ impl ChordialApp {
                 );
             self.ensure_ui_anim_ticker(cx);
         } else {
-            sheet = sheet.child(gpui::batch_layer(self.render_compact_page(
-                page,
-                content_w,
+            sheet = sheet.child(gpui::batch_layer(self.render_compact_view(
+                view,
                 height,
                 width,
                 dock_opacity,
@@ -1280,41 +1326,36 @@ impl ChordialApp {
             )));
         }
 
-        if let Some((text, started)) = self.portrait_toast.clone() {
-            if started.elapsed() < Duration::from_millis(1800) {
-                sheet = sheet.child(
-                    div()
-                        .absolute()
-                        .bottom(px(118.0))
-                        .left(px((width - 300.0) / 2.0))
-                        .w(px(300.0))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .rounded(px(16.0))
-                                .bg(gpui::rgba(0x00000099))
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .text_size(px(11.5))
-                                .text_color(white.opacity(0.92))
-                                .child(SharedString::from(text)),
-                        ),
-                );
-            }
+        if let Some((text, started)) = self.portrait_toast.clone()
+            && started.elapsed() < Duration::from_millis(1800)
+        {
+            sheet = sheet.child(
+                div()
+                    .absolute()
+                    .bottom(px(118.0))
+                    .left(px((width - 300.0) / 2.0))
+                    .w(px(300.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .rounded(px(16.0))
+                            .bg(gpui::rgba(0x00000099))
+                            .px(px(14.0))
+                            .py(px(7.0))
+                            .text_size(px(11.5))
+                            .text_color(white.opacity(0.92))
+                            .child(SharedString::from(text)),
+                    ),
+            );
         }
-        let mut overlay = overlay.child(sheet);
-        if let Some(geometry) = stage {
-            overlay = overlay.child(self.render_shared_stage(geometry));
-        }
-        overlay.into_any_element()
+        overlay.child(sheet).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_compact_page(
+    fn render_compact_view(
         &self,
-        page: PortraitPage,
-        content_w: f32,
+        view: StageView,
         height: f32,
         width: f32,
         dock_opacity: f32,
@@ -1323,18 +1364,16 @@ impl ChordialApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        match page {
-            PortraitPage::Art => self.render_compact_art(
-                width,
-                height,
-                dock_opacity,
-                shared_hidden,
-                lyrics_on,
-                window,
-                cx,
-            ),
-            PortraitPage::Queue => self.render_portrait_queue(content_w, shared_hidden, false, cx),
-        }
+        self.render_compact_art(
+            width,
+            height,
+            view,
+            dock_opacity,
+            shared_hidden,
+            lyrics_on,
+            window,
+            cx,
+        )
     }
 
     /// 视图选择器下拉菜单的锚定矩形。
@@ -1349,18 +1388,20 @@ impl ChordialApp {
         cx: &App,
     ) -> StageRect {
         let pad = stable_lyric_pad(self.viewport_width, self.viewport_height);
+        let safe = crate::responsive::SafeArea::current();
         if split {
-            return stage_bottom_rect(width, height, true, pad);
+            return crate::layout_morph::stage_bottom_rect_in(width, height, true, pad, safe);
         }
         let transition_active = self
-            .portrait_transition
+            .stage_transition
             .is_some_and(|transition| !transition.done(Instant::now()));
         let side_panel = matches!(self.stage_view, StageView::Queue | StageView::Audio);
         if !side_panel && !self.eq_open && !transition_active && self.compact_lyrics_visible(cx) {
-            let g = vertical_lyrics_geometry(width, height);
+            let g = vertical_lyrics_geometry_in(width, height, safe);
             return StageRect {
                 x: g.left,
                 y: height
+                    - safe.bottom
                     - crate::layout_morph::COMPACT_BOTTOM
                     - crate::layout_morph::COMPACT_DOCK_H,
                 w: g.content_w,
@@ -1369,17 +1410,19 @@ impl ChordialApp {
         }
         if !side_panel {
             // 封面态底栏与播放列同宽（cover 可能小于 content_w）。
-            let cover = compact_cover_size(width, height);
+            let cover = crate::layout_morph::compact_cover_size_in(width, height, safe);
+            let content_w = (width - safe.left - safe.right).max(1.0);
             return StageRect {
-                x: ((width - cover) * 0.5).max(0.0),
+                x: safe.left + ((content_w - cover) * 0.5).max(0.0),
                 y: height
+                    - safe.bottom
                     - crate::layout_morph::COMPACT_BOTTOM
                     - crate::layout_morph::COMPACT_DOCK_H,
                 w: cover,
                 h: crate::layout_morph::COMPACT_DOCK_H,
             };
         }
-        stage_bottom_rect(width, height, false, pad)
+        crate::layout_morph::stage_bottom_rect_in(width, height, false, pad, safe)
     }
 
     /// 竖屏「显示歌词」：小封面 + 标题/更多顶栏，歌词铺满中部，控件沉底。
@@ -1398,11 +1441,13 @@ impl ChordialApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (g, mut layout) = vertical_lyrics_controls_layout(
+        let safe = crate::responsive::SafeArea::current();
+        let (g, mut layout) = vertical_lyrics_controls_layout_in(
             width,
             height,
             self.viewport_width,
             self.viewport_height,
+            safe,
         );
         let white = gpui::white();
         let theme = Theme::dark();
@@ -1484,13 +1529,17 @@ impl ChordialApp {
         &self,
         width: f32,
         height: f32,
+        view: StageView,
         dock_opacity: f32,
         shared_hidden: bool,
         lyrics_on: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let cover = compact_cover_size(width, height);
+        let context = self.immersive_layout_context(cx);
+        let safe = context.safe_area;
+        let available_w = (width - safe.left - safe.right).max(1.0);
+        let cover = crate::layout_morph::compact_cover_size_in(width, height, safe);
         // 从布局 1 / 队列页切换过来时，播放列跟随共享封面的 x 一起滑动，
         // 而不是整列硬切到居中位置。
         let now = Instant::now();
@@ -1501,15 +1550,16 @@ impl ChordialApp {
             .as_ref()
             .filter(|motion| motion.active(now) && motion.touches_compact())
             .map(|motion| motion.sample(now).cover.x);
-        let left = motion_x.unwrap_or_else(|| ((width - cover) / 2.0).max(0.0));
+        let left = motion_x.unwrap_or_else(|| safe.left + ((available_w - cover) / 2.0).max(0.0));
         // 底栏与内容列同宽，左右边界与主沉浸区对齐；不再把按钮挂在窗口角上。
-        let bottom_rect = stage_bottom_rect(
+        let bottom_rect = crate::layout_morph::stage_bottom_rect_in(
             width,
             height,
             false,
             stable_lyric_pad(self.viewport_width, self.viewport_height),
+            safe,
         );
-        let side_panel = matches!(self.stage_view, StageView::Queue | StageView::Audio);
+        let side_panel = matches!(view, StageView::Queue | StageView::Audio);
         let label_font = (height * 0.012).max(12.8);
         let btn = stage_button_size(cover);
         let bottom_row = div()
@@ -1536,12 +1586,11 @@ impl ChordialApp {
             // （矮窗收起音量行）之间均分，避免最短的窗口把最后一道压成 0。
             // 闲置收起时整组（把手 → 封面/信息 → 进度条）做刚体平移，
             // 内部间距保持完整布局的设计值，只把组中点对齐到窗口中心。
-            let layout =
-                compact_art_controls_layout(width, height, self.viewport_width, left, cover);
+            let layout = compact_art_controls_layout_in(width, height, left, cover, safe);
             let idle_shift = self.stage_idle_shift(
                 now,
                 height,
-                COMPACT_PILL_TOP,
+                safe.top + COMPACT_PILL_TOP,
                 layout.progress.y + layout.progress.h,
             );
             let layout = layout.translated_y(idle_shift);
@@ -1564,7 +1613,7 @@ impl ChordialApp {
                     div()
                         .absolute()
                         .left(px(left))
-                        .top(px(COMPACT_TOP + idle_shift))
+                        .top(px(safe.top + COMPACT_TOP + idle_shift))
                         .w(px(cover))
                         .child(self.amll_player_column(
                             cover,
@@ -1589,11 +1638,11 @@ impl ChordialApp {
         } else {
             // 窄窗没有宽屏右列：把同一份内容放在右侧区域，播放列让位。
             let inner_w = (bottom_rect.w - 24.0).max(1.0);
-            let panel_h = (bottom_rect.y - COMPACT_TOP - 12.0).max(1.0);
+            let panel_h = (bottom_rect.y - safe.top - COMPACT_TOP - 12.0).max(1.0);
             let panel = div()
                 .absolute()
                 .left(px(bottom_rect.x))
-                .top(px(COMPACT_TOP))
+                .top(px(safe.top + COMPACT_TOP))
                 .w(px(bottom_rect.w))
                 .h(px(panel_h))
                 .p(px(12.0))
@@ -1602,7 +1651,7 @@ impl ChordialApp {
                 .border_1()
                 .border_color(gpui::white().opacity(0.08))
                 .overflow_hidden()
-                .child(match self.stage_view {
+                .child(match view {
                     StageView::Queue => {
                         self.render_portrait_queue(inner_w, shared_hidden, true, cx)
                     }
@@ -1614,6 +1663,20 @@ impl ChordialApp {
                     .child(stage_chrome_bottom_group(bottom_rect, visual, bottom_row));
         }
         root.into_any_element()
+    }
+
+    fn render_wide_side_content(
+        &self,
+        view: StageView,
+        panel_w: f32,
+        shared_hidden: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match view {
+            StageView::Queue => self.render_portrait_queue(panel_w, shared_hidden, true, cx),
+            StageView::Audio => self.render_audio_details_panel(panel_w, cx),
+            StageView::Lyrics | StageView::MainOnly => self.lyric_view.clone().into_any_element(),
+        }
     }
 
     /// 宽屏沉浸：AMLL react-full `HorizontalLayout` 的等价几何。
@@ -1635,48 +1698,65 @@ impl ChordialApp {
         let now = Instant::now();
         let visual = self.stage_chrome_visual(now);
         // 右侧内容列只在「显示歌词」时承载歌词文字；队列/音频详情模式下
-        // 同一块区域改画对应内容，歌词退回纯背景。
-        let lyrics_in_view = self.stage_view == StageView::Lyrics;
+        // 同一块区域改画对应内容，歌词退回纯背景。内容过渡期间保持任一端
+        // 的歌词可见，直到交叉淡化完成。
+        let context = self.immersive_layout_context(cx);
+        let content_transition = self
+            .stage_transition
+            .filter(|transition| !transition.done(now) && !transition.held())
+            .filter(|transition| {
+                context.resolve(transition.from) == immersive_layout::ImmersiveLayout::WideSplit
+                    && context.resolve(transition.to)
+                        == immersive_layout::ImmersiveLayout::WideSplit
+            });
+        let lyrics_in_view = self.stage_view == StageView::Lyrics
+            || content_transition.as_ref().is_some_and(|transition| {
+                transition.from == StageView::Lyrics || transition.to == StageView::Lyrics
+            });
         self.lyric_view.update(cx, |view, _| {
             view.set_text_visible(lyrics_in_view);
             view.set_click_seek_enabled(lyrics_in_view);
         });
 
         // ---- AMLL horizontal 几何 ----
-        let cover = wide_cover_size(width, height);
+        let safe = context.safe_area;
+        let content_w = (width - safe.left - safe.right).max(1.0);
+        let content_h = (height - safe.top - safe.bottom).max(1.0);
+        let cover = crate::layout_morph::wide_cover_size_in(width, height, safe);
         let gap = 8.0;
         // 剩余 fr 高度按 AMLL 的 6 行 grid 计算：thumb 2×2vh=36，
         // 5 道 8px gap。
-        let fr = (height - cover - 76.0).max(0.0);
+        let fr = (content_h - cover - 76.0).max(0.0);
         let drag = fr * 0.12;
-        let cover_top = wide_cover_top(width, height);
+        let cover_top = crate::layout_morph::wide_cover_top_in(width, height, safe);
         // 歌词容器固定按窗口几何（100vh）计算，而不是随下拉手势收缩的
         // 卡片：卡片只负责裁剪，内容视口在拖动期间保持不变。
-        let stable_w = self.viewport_width.max(1.0);
-        let stable_h = self.viewport_height.max(1.0);
+        let stable_w = content_w;
+        let stable_h = content_h;
         let stable_info_w = stable_w * 0.45;
         let stable_lyric_col_w = (stable_w - stable_info_w - gap).max(1.0);
         let stable_lyric_pad = stable_lyric_pad(stable_w, stable_h);
         // 底栏左右边界与主沉浸区对齐；音量行停在控制行上方，
         // 信息区用剩余高度做 space-between。
-        let bottom_rect = stage_bottom_rect(width, height, true, stable_lyric_pad);
+        let bottom_rect =
+            crate::layout_morph::stage_bottom_rect_in(width, height, true, stable_lyric_pad, safe);
         let bottom_row_top = bottom_rect.y;
         let controls_top = cover_top + cover + COMPACT_COVER_GAP;
         // 控件区包含到固定底栏顶边：4 道间距均分（信息→进度、进度→传输、
         // 传输→音量、音量→底栏），底栏不再只靠 8px 硬留白贴在窗口底部。
         let controls_h = (bottom_row_top - controls_top).max(0.0);
-        let info_w = width * 0.45;
-        let lyric_left = info_w + gap;
+        let info_w = content_w * 0.45;
+        let lyric_left = safe.left + info_w + gap;
 
         // 布局 1 固定为「左播放列 + 右歌词」；歌词开关切换时会立即落到
         // 布局 2，因此这里不再维护居中分支。
         let preparing = self.stage_request.is_some()
             || self
-                .portrait_transition
+                .stage_transition
                 .as_ref()
                 .is_some_and(|transition| transition.held());
-        let split_x = wide_column_x(width, height);
-        let stage = if let Some(request) = self.stage_request {
+        let split_x = crate::layout_morph::wide_column_x_in(width, height, safe);
+        let stage = if let Some(request) = self.stage_request.as_ref() {
             (!request.from_mode.is_source() && !request.to_mode.is_source()).then_some(request.from)
         } else {
             self.motion
@@ -1694,8 +1774,8 @@ impl ChordialApp {
 
         // 对齐位置同样按 100vh 的封面中线计算：下拉手势只改变卡片可见
         // 区域，不应每帧改写 alignPosition（那会触发整段歌词重新布局）。
-        let stable_cover = wide_cover_size(stable_w, stable_h);
-        let stable_cover_top = wide_cover_top(stable_w, stable_h);
+        let stable_cover = crate::layout_morph::wide_cover_size_in(width, height, safe);
+        let stable_cover_top = crate::layout_morph::wide_cover_top_in(width, height, safe);
         let align = ((stable_cover_top + stable_cover * 0.5) / stable_h).clamp(0.05, 0.95);
         if (self.lyric_align - align).abs() > 0.0005 {
             self.lyric_align = align;
@@ -1732,7 +1812,7 @@ impl ChordialApp {
         // 只做刚体平移，组内间距仍是完整布局的设计值。传输/音量/底栏跟着
         // 同一下移量走，避免进度条滑过它们时出现重叠；它们的显隐仍由滤镜
         // 负责。
-        let pill_top = drag + gap + 16.0;
+        let pill_top = safe.top + drag + gap + 16.0;
         let idle_shift = if self.shared_stage_active(now) {
             0.0
         } else {
@@ -1824,15 +1904,23 @@ impl ChordialApp {
         // 音频详情共用这一块矩形，只有「仅显示主内容」走紧凑布局收起它。
         // 左端跟随卡片移动，宽高固定为窗口几何，拖动时不重新排版内容。
         let panel_w = (stable_lyric_col_w - stable_lyric_pad).max(1.0);
-        let side_content = match self.stage_view {
-            StageView::Queue => self.render_portrait_queue(panel_w, shared_hidden, true, cx),
-            StageView::Audio => self.render_audio_details_panel(panel_w, cx),
-            _ => self.lyric_view.clone().into_any_element(),
+        let side_content = if let Some(transition) = content_transition {
+            let (_, from_opacity, _, to_opacity) = transition.frames(now, width, height);
+            let from = self.render_wide_side_content(transition.from, panel_w, shared_hidden, cx);
+            let to = self.render_wide_side_content(transition.to, panel_w, shared_hidden, cx);
+            div()
+                .size_full()
+                .relative()
+                .child(div().absolute().inset_0().opacity(from_opacity).child(from))
+                .child(div().absolute().inset_0().opacity(to_opacity).child(to))
+                .into_any_element()
+        } else {
+            self.render_wide_side_content(self.stage_view, panel_w, shared_hidden, cx)
         };
         let right_area = div()
             .absolute()
             .left(px(lyric_left))
-            .top_0()
+            .top(px(safe.top))
             .w(px(stable_lyric_col_w))
             .h(px(stable_h))
             .pr(px(stable_lyric_pad))
@@ -1858,17 +1946,7 @@ impl ChordialApp {
             .key_context("ChordialImmersive")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|app, _: &ExitImmersive, window, cx| {
-                if app.quality_dialog_open {
-                    app.quality_dialog_open = false;
-                } else if app.drawer_open {
-                    app.close_drawer(cx);
-                } else if app.eq_open {
-                    app.close_eq(cx);
-                } else {
-                    app.exit_immersive(cx);
-                }
-                window.focus(&app.focus_handle);
-                cx.notify();
+                app.handle_immersive_back(window, cx);
             }))
             .on_action(cx.listener(|app, _: &TogglePortrait, _, cx| {
                 app.exit_immersive(cx);
@@ -1889,14 +1967,12 @@ impl ChordialApp {
                 let y = f32::from(event.position.y);
                 match event.pressed_button {
                     Some(gpui::MouseButton::Left) => app.update_sheet_drag(y, cx),
-                    None => {
-                        if app
-                            .sheet_drag
-                            .as_ref()
-                            .is_some_and(|drag| !drag.animating(Instant::now()))
-                        {
-                            app.release_sheet_drag(y, height, cx);
-                        }
+                    None if app
+                        .sheet_drag
+                        .as_ref()
+                        .is_some_and(|drag| !drag.animating(Instant::now())) =>
+                    {
+                        app.release_sheet_drag(y, height, cx);
                     }
                     _ => {}
                 }
@@ -1912,11 +1988,7 @@ impl ChordialApp {
             .size_full()
             .relative()
             .overflow_hidden();
-        let mut root = root.child(sheet);
-        if let Some(geometry) = stage {
-            root = root.child(self.render_shared_stage(geometry));
-        }
-        root.into_any_element()
+        root.child(sheet).into_any_element()
     }
 }
 
@@ -1977,8 +2049,8 @@ mod stage_controls_tests {
         // 截图尺寸 1586×1056：封面态闲置后，保留下来的「把手 → 进度条」
         // 组中点落到窗口中心，且进度/传输/音量/底栏之间的设计间距不变。
         let (w, h) = (1586.0, 1056.0);
-        let cover = wide_cover_size(w, h);
-        let cover_top = wide_cover_top(w, h);
+        let cover = crate::layout_morph::wide_cover_size(w, h);
+        let cover_top = crate::layout_morph::wide_cover_top(w, h);
         let bottom = stage_bottom_rect(w, h, true, stable_lyric_pad(w, h));
         let controls_top = cover_top + cover + COMPACT_COVER_GAP;
         let controls_h = (bottom.y - controls_top).max(0.0);
@@ -1993,7 +2065,7 @@ mod stage_controls_tests {
             controls_h,
             amll_info_height(w, h),
             gap_count,
-            wide_column_x(w, h),
+            crate::layout_morph::wide_column_x(w, h),
             cover,
             stage_button_size(cover),
             volume_h,

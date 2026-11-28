@@ -94,9 +94,8 @@ fn writer_loop(rx: Receiver<Command>, debounce: Duration) {
         match first {
             Command::Save { path, encode } => {
                 pending.insert(path, encode);
-                let mut flush_now = false;
                 if debounce.is_zero() {
-                    flush_now = true;
+                    let _ = flush_pending(&mut pending);
                 } else {
                     loop {
                         match rx.recv_timeout(debounce) {
@@ -106,19 +105,21 @@ fn writer_loop(rx: Receiver<Command>, debounce: Duration) {
                             Ok(Command::Flush(reply)) => {
                                 let result = flush_pending(&mut pending);
                                 let _ = reply.send(result);
-                                flush_now = true;
                                 break;
                             }
-                            Err(RecvTimeoutError::Timeout) => break,
+                            // 防抖窗口内没有新写入：把 pending 落盘。
+                            // 之前这里只 break、不落盘，导致防抖保存
+                            // 永远不会写盘（只有显式 flush/退出时才落盘）。
+                            Err(RecvTimeoutError::Timeout) => {
+                                let _ = flush_pending(&mut pending);
+                                break;
+                            }
                             Err(RecvTimeoutError::Disconnected) => {
                                 let _ = flush_pending(&mut pending);
                                 return;
                             }
                         }
                     }
-                }
-                if flush_now {
-                    let _ = flush_pending(&mut pending);
                 }
             }
             Command::Flush(reply) => {
