@@ -252,6 +252,12 @@ Kotlin 壳 + Rust cdylib（gpui 直接渲染到 `SurfaceView`）。构建管线�
 ./android/scripts/run.sh          # 启动 AVD → 构建 → 安装 → logcat
 ```
 
+## 自动发布
+
+推送 `vX.Y.Z` 标签会自动构建并发布 Android ARM64、Windows x64 和 Linux
+x86_64。版本号、Android 签名 Secret 与本机构建命令见
+**[docs/release.md](docs/release.md)**。
+
 ## 使用
 
 ```bash

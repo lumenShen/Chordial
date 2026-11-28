@@ -22,6 +22,36 @@ val abis: List<String> =
         .map(String::trim)
         .filter(String::isNotEmpty)
 
+// 发布 Workflow 从 vX.Y.Z 标签注入版本；本地构建仍使用仓库中的默认值。
+val appVersionName: String =
+    providers.gradleProperty("chordial.versionName").orNull
+        ?: providers.environmentVariable("CHORDAL_VERSION_NAME").orNull
+        ?: "2.0.0"
+val appVersionCode: Int =
+    providers.gradleProperty("chordial.versionCode").orNull?.toIntOrNull()
+        ?: providers.environmentVariable("CHORDAL_VERSION_CODE").orNull?.toIntOrNull()
+        ?: appVersionName
+            .substringBefore('-')
+            .split('.')
+            .take(3)
+            .fold(0) { code, part -> code * 1000 + (part.toIntOrNull() ?: 0) }
+
+// 正式发布使用稳定密钥；未配置密钥的本地 release 复用 debug 签名，便于安装。
+val releaseKeystorePath = providers.environmentVariable("CHORDAL_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("CHORDAL_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("CHORDAL_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("CHORDAL_KEY_PASSWORD").orNull
+val releaseSigningValues = listOf(
+    releaseKeystorePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+)
+check(releaseSigningValues.all { it.isNullOrBlank() } || releaseSigningValues.all { !it.isNullOrBlank() }) {
+    "CHORDAL_KEYSTORE_PATH、CHORDAL_KEYSTORE_PASSWORD、CHORDAL_KEY_ALIAS、" +
+        "CHORDAL_KEY_PASSWORD 必须全部配置或全部留空"
+}
+
 /** SDK 位置：local.properties 优先，其次环境变量（与 AGP 的解析顺序一致）。 */
 fun resolveSdkDir(): File {
     val local = rootProject.file("local.properties")
@@ -133,8 +163,8 @@ android {
         applicationId = "com.chordial.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         ndk {
             abiFilters += abis
         }
@@ -151,6 +181,16 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfig = if (releaseKeystorePath != null) {
+                signingConfigs.create("chordialRelease") {
+                    storeFile = file(releaseKeystorePath)
+                    storePassword = releaseStorePassword
+                    keyAlias = releaseKeyAlias
+                    keyPassword = releaseKeyPassword
+                }
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

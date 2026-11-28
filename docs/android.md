@@ -284,4 +284,7 @@ adb shell run-as com.chordial.app cp /sdcard/Download/song.flac files/music/
   属通用窄高比布局问题（桌面窗口缩到同尺寸同样存在）。
 - **平板分栏歌词**：右侧歌词列已接 `lyric_view`，但本地测试音轨没有歌词，
   只验证了「暂无歌词」占位；滚动/点字跳转需要在有 LRC 的曲目上复验。
-- **release 签名**：未配置 `signingConfigs`，release APK 只能本地 `debug` 签名安装。
+- **release 签名**：已支持稳定密钥签名。配置 `CHORDAL_KEYSTORE_PATH`、
+  `CHORDAL_KEYSTORE_PASSWORD`、`CHORDAL_KEY_ALIAS`、`CHORDAL_KEY_PASSWORD`
+  后 `assembleRelease` 会生成正式签名 APK；本地未配置时复用 debug 签名，
+  仅用于安装测试，不可作为正式发布包。

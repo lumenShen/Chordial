@@ -1,0 +1,249 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的已存在标签（例如 v2.0.0）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - name: Validate tag and package version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::标签必须是 vX.Y.Z 或 vX.Y.Z-prerelease"
+            exit 1
+          fi
+          git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null
+          version="${RELEASE_TAG#v}"
+          package_version="$(python - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as manifest:
+              print(tomllib.load(manifest)["workspace"]["package"]["version"])
+          PY
+          )"
+          if [[ "$version" != "$package_version" ]]; then
+            echo "::error::标签版本 $version 与 Cargo.toml 的 $package_version 不一致"
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "${version%%-*}"
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      CHORDAL_VERSION_NAME: ${{ needs.prepare.outputs.version }}
+      CHORDAL_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+      CHORDAL_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      CHORDAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      CHORDAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      CHORDAL_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - name: Install Android target and cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-36" "ndk;29.0.13846066"
+      - name: Decode release keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in CHORDAL_KEYSTORE_BASE64 CHORDAL_KEYSTORE_PASSWORD CHORDAL_KEY_ALIAS CHORDAL_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::缺少 GitHub Secret $name，正式发布不能使用临时签名"
+              exit 1
+            fi
+          done
+          umask 077
+          keystore="$RUNNER_TEMP/chordial-release.jks"
+          printf "%s" "$CHORDAL_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          test -s "$keystore"
+          echo "CHORDAL_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+      - name: Build Android ARM64
+        run: ./android/scripts/build.sh release arm64-v8a
+      - name: Verify and stage APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libchordial_android.so"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$apksigner" verify --verbose --print-certs "$apk"
+          mkdir -p dist
+          cp "$apk" "dist/Chordial-${RELEASE_TAG}-android-arm64-v8a.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordial-${{ needs.prepare.outputs.version }}-android-arm64-v8a
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) {
+            throw "fxc.exe not found; install the Windows SDK HLSL compiler component"
+          }
+          $env:GPUI_FXC_PATH = $fxc.FullName
+          cargo build --locked --release -p chordal-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "Chordial-${{ needs.prepare.outputs.version }}-windows-x64"
+          $stage = Join-Path "dist" $name
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target\release\chordial.exe" $stage
+          Copy-Item LICENSE, NOTICE, README.md $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$name.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordial-${{ needs.prepare.outputs.version }}-windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.90.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x86_64
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config
+      - name: Build Linux x86_64
+        run: cargo build --locked --release -p chordal-ui --bin chordal
+      - name: Package portable tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="Chordial-${RELEASE_TAG#v}-linux-x86_64"
+          stage="dist/$name"
+          mkdir -p "$stage"
+          cp target/release/chordial LICENSE NOTICE README.md "$stage/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ldd target/release/chordial
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chordial-${{ needs.prepare.outputs.version }}-linux-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [prepare, android, windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Chordial-${{ needs.prepare.outputs.version }}-*
+          merge-multiple: true
+          path: dist
+      - name: Create checksums and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          find dist -maxdepth 1 -type f ! -name SHA256SUMS -printf "%f\n" |
+            LC_ALL=C sort |
+            while IFS= read -r asset; do sha256sum "dist/$asset"; done > dist/SHA256SUMS
+          flags=(--verify-tag --generate-notes --title "Chordial $RELEASE_TAG")
+          if [[ "$IS_PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* "${flags[@]}"
+          fi
