@@ -66,12 +66,12 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     env:
-      CHORDAL_VERSION_NAME: ${{ needs.prepare.outputs.version }}
-      CHORDAL_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
-      CHORDAL_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      CHORDAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      CHORDAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      CHORDAL_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      CHORDIAL_VERSION_NAME: ${{ needs.prepare.outputs.version }}
+      CHORDIAL_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+      CHORDIAL_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      CHORDIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      CHORDIAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      CHORDIAL_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,7 +90,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          sdkmanager="$(find "$sdk_root/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)"
+          echo "$(dirname "$sdkmanager")" >> "$GITHUB_PATH"
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null
@@ -99,7 +106,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in CHORDAL_KEYSTORE_BASE64 CHORDAL_KEYSTORE_PASSWORD CHORDAL_KEY_ALIAS CHORDAL_KEY_PASSWORD; do
+          for name in CHORDIAL_KEYSTORE_BASE64 CHORDIAL_KEYSTORE_PASSWORD CHORDIAL_KEY_ALIAS CHORDIAL_KEY_PASSWORD; do
             if [[ -z "${!name:-}" ]]; then
               echo "::error::缺少 GitHub Secret $name，正式发布不能使用临时签名"
               exit 1
@@ -107,9 +114,9 @@ jobs:
           done
           umask 077
           keystore="$RUNNER_TEMP/chordial-release.jks"
-          printf "%s" "$CHORDAL_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          printf "%s" "$CHORDIAL_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           test -s "$keystore"
-          echo "CHORDAL_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+          echo "CHORDIAL_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
       - name: Build Android ARM64
         run: ./android/scripts/build.sh release arm64-v8a
       - name: Verify and stage APK
@@ -201,7 +208,7 @@ jobs:
             libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config
       - name: Build Linux x86_64
-        run: cargo build --locked --release -p chordal-ui --bin chordal
+        run: cargo build --locked --release -p chordal-ui --bin chordial
       - name: Package portable tarball
         shell: bash
         run: |

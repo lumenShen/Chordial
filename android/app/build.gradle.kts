@@ -25,11 +25,11 @@ val abis: List<String> =
 // 发布 Workflow 从 vX.Y.Z 标签注入版本；本地构建仍使用仓库中的默认值。
 val appVersionName: String =
     providers.gradleProperty("chordial.versionName").orNull
-        ?: providers.environmentVariable("CHORDAL_VERSION_NAME").orNull
+        ?: providers.environmentVariable("CHORDIAL_VERSION_NAME").orNull
         ?: "2.0.1"
 val appVersionCode: Int =
     providers.gradleProperty("chordial.versionCode").orNull?.toIntOrNull()
-        ?: providers.environmentVariable("CHORDAL_VERSION_CODE").orNull?.toIntOrNull()
+        ?: providers.environmentVariable("CHORDIAL_VERSION_CODE").orNull?.toIntOrNull()
         ?: appVersionName
             .substringBefore('-')
             .split('.')

@@ -66,5 +66,4 @@ impl SongQualityLevel {
 // ---------- /search ----------
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests;

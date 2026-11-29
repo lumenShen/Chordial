@@ -38,6 +38,6 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Concurrency-sensitive tests
-        run: cargo test -p chordal-core -p chordal-cache -p chordal-local -p chordal-netease -p chordal-amll-gpui
+        run: cargo test -p chordal-core -p chordal-cache -p chordal-local -p chordal-netease -p chordial-amll-gpui
       - name: UI check
         run: cargo check -p chordal-ui
