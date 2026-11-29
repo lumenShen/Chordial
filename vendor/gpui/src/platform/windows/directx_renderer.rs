@@ -28,6 +28,7 @@ use crate::{
 
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+const OPAQUE_CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
 
@@ -188,7 +189,7 @@ impl DirectXRenderer {
         unsafe {
             self.devices.device_context.ClearRenderTargetView(
                 self.resources.render_target_view[0].as_ref().unwrap(),
-                &[0.0; 4],
+                &OPAQUE_CLEAR_COLOR,
             );
             self.devices
                 .device_context
@@ -352,6 +353,10 @@ impl DirectXRenderer {
             self.devices
                 .device_context
                 .OMSetRenderTargets(Some(&self.resources.render_target_view), None);
+            self.devices.device_context.ClearRenderTargetView(
+                self.resources.render_target_view[0].as_ref().unwrap(),
+                &OPAQUE_CLEAR_COLOR,
+            );
         }
 
         Ok(())

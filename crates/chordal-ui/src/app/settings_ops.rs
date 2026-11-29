@@ -200,6 +200,28 @@ impl ChordialApp {
                 self.apply_cache_dir(path.display().to_string(), cx);
             }
             SettingsAction::SetCacheLimit(bytes) => self.set_cache_limit_bytes(bytes, cx),
+            SettingsAction::SetAudioCacheTestMode(on) => {
+                let mut cfg = self.config.clone();
+                cfg.audio_cache_test_mode = on;
+                self.commit_config(&cfg);
+                if !on
+                    && matches!(
+                        self.page,
+                        Some(MainPage::CachedMusic) | Some(MainPage::CachedTrack(_))
+                    )
+                {
+                    self.page = None;
+                }
+                self.info_message = Some(if on {
+                    "缓存存储测试模式已开启".into()
+                } else {
+                    "缓存存储测试模式已关闭，已有缓存保留".into()
+                });
+                if on {
+                    self.refresh_cached_music(cx);
+                }
+                cx.notify();
+            }
             SettingsAction::ClearCache => self.clear_cache_now(cx),
             SettingsAction::SetDownloadDir(path) => {
                 self.apply_download_dir(path.display().to_string(), cx);
@@ -301,7 +323,10 @@ impl ChordialApp {
             if result.is_err() {
                 tracing::warn!("cache reconfigure task failed");
             }
-            let _ = weak.update(cx, |_app, cx| cx.notify());
+            let _ = weak.update(cx, |app, cx| {
+                app.refresh_cached_music(cx);
+                cx.notify();
+            });
         })
         .detach();
         self.info_message = Some(format!("缓存目录：{}", path.display()));
@@ -376,6 +401,7 @@ impl ChordialApp {
             };
             let _ = weak.update(cx, |app, cx| {
                 app.info_message = Some(format!("已清空对象缓存（{removed} 项）"));
+                app.cached_music = Arc::new(Vec::new());
                 let stats = app.cache.stats();
                 settings.update(cx, |view, cx| {
                     view.update_cache(stats.total_bytes, stats.limit_bytes, stats.entries, cx);

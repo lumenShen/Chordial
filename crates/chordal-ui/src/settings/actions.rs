@@ -222,6 +222,7 @@ impl SettingsView {
             animation_overshoot_multiplier,
             perf_overlay: cfg.perf_overlay,
             cache_dir: cfg.cache_dir,
+            audio_cache_test_mode: cfg.audio_cache_test_mode,
             download_dir: cfg.download_dir,
             local_roots: cfg.local_roots,
             search_timeout_ms: cfg.search_timeout_ms,
@@ -279,6 +280,7 @@ impl SettingsView {
             crate::config::clamp_animation_overshoot_multiplier(cfg.animation_overshoot_multiplier);
         self.perf_overlay = cfg.perf_overlay;
         self.cache_dir = cfg.cache_dir.clone();
+        self.audio_cache_test_mode = cfg.audio_cache_test_mode;
         self.download_dir = cfg.download_dir.clone();
         self.local_roots = cfg.local_roots.clone();
         self.search_timeout_ms = cfg.search_timeout_ms;

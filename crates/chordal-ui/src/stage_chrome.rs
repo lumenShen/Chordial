@@ -1,9 +1,8 @@
 //! 舞台次要控件的统一视觉滤镜。
 //!
-//! 顶部「更多」与底部可收起行（传输/音量/底栏）各自成为一个滤镜组，
-//! 共用同一份由闲置弹簧采样得到的 [`StageChromeVisual`]。进度条不进入
-//! 滤镜组，闲置时保持可见。完全隐藏时跳过子树的 prepaint / paint，
-//! 因此隐藏控件不会留下命中框或事件监听。
+//! 顶部「更多」与底部可收起行（进度 / 传输 / 音量 / 底栏）各自成为一个
+//! 滤镜组，共用同一份由闲置弹簧采样得到的 [`StageChromeVisual`]。完全隐藏时
+//! 跳过子树的 prepaint / paint，因此隐藏控件不会留下命中框或事件监听。
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,

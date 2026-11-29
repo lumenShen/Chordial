@@ -204,14 +204,44 @@ impl SettingsView {
             ],
         );
 
+        let audio_cache_toggle = {
+            let weak = weak.clone();
+            toggle(
+                theme,
+                self.audio_cache_test_mode,
+                "audio-cache-test-mode",
+                gpui::rgb(0x3B82F6).into(),
+                move |on, window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.audio_cache_test_mode = on;
+                        view.emit(SettingsAction::SetAudioCacheTestMode(on), window, cx);
+                        view.notice_ok(
+                            if on {
+                                "缓存存储测试模式已开启"
+                            } else {
+                                "缓存存储测试模式已关闭，已有缓存保留"
+                            },
+                            cx,
+                        );
+                    });
+                },
+            )
+        };
+
         section(
             theme,
             "对象缓存",
-            Some("封面、歌词、详情与直链的磁盘池；超出上限按 LRU 回收。"),
+            Some("封面、歌词、详情、直链与测试模式音频的磁盘池；超出上限按 LRU 回收。"),
             vec![
                 group(
                     theme,
                     vec![
+                        setting_row(
+                            theme,
+                            "缓存存储测试模式",
+                            Some("开启后缓存在线音频，可在侧栏查看、播放并存为永久".to_string()),
+                            audio_cache_toggle,
+                        ),
                         setting_row(
                             theme,
                             "占用",

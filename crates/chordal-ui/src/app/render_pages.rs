@@ -867,8 +867,258 @@ impl ChordialApp {
             Some(MainPage::NewSource) => self.render_new_source(&theme, cx),
             Some(MainPage::EditSource(id)) => self.render_source_edit(&id, &theme, cx),
             Some(MainPage::Playlist(id)) => self.render_playlist_page(&id, &theme, cx),
+            Some(MainPage::CachedMusic) => self.render_cached_music_page(&theme, cx),
+            Some(MainPage::CachedTrack(id)) => self.render_cached_track_page(&id, &theme, cx),
             None => div().into_any_element(),
         }
+    }
+
+    fn render_cached_music_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let compact = self.is_phone();
+        let tracks = self.cached_tracks();
+        let weak = cx.entity().downgrade();
+        let mut actions = div().flex().items_center().gap(px(6.0));
+        let weak_refresh = weak.clone();
+        actions = actions.child(crate::widgets::icon_button(
+            theme,
+            crate::icons::icon(crate::icons::Icon::Refresh, 13.0, theme.text_dim),
+            if compact { 40.0 } else { 30.0 },
+            "刷新缓存列表",
+            move |_, _, cx| {
+                let _ = weak_refresh.update(cx, |app, cx| app.refresh_cached_music(cx));
+            },
+        ));
+        if !tracks.is_empty() {
+            let weak_play = weak.clone();
+            actions = actions.child(crate::widgets::text_button_with_height(
+                theme,
+                "播放全部",
+                true,
+                if compact { 40.0 } else { 30.0 },
+                move |_, _, cx| {
+                    let _ = weak_play.update(cx, |app, cx| app.play_cached_list(cx));
+                },
+            ));
+        }
+        let back = {
+            let weak = weak.clone();
+            back_row(theme, "返回曲库", compact, move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.close_main_page(cx));
+            })
+        };
+        let body = if tracks.is_empty() {
+            div()
+                .h(px(320.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(crate::icons::icon(
+                    crate::icons::Icon::Drive,
+                    26.0,
+                    theme.text_faint,
+                ))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child("还没有缓存的音乐"),
+                )
+                .child(
+                    div()
+                        .max_w(px(360.0))
+                        .text_size(px(11.0))
+                        .line_height(px(17.0))
+                        .text_align(gpui::TextAlign::Center)
+                        .text_color(theme.text_faint)
+                        .child("保持缓存存储测试模式开启，播放在线曲目后会自动缓存；点击曲目可查看详情。"),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .h(px(if compact { 480.0 } else { 560.0 }))
+                .child(self.render_track_table(theme, tracks, QueueList::Cached, cx))
+                .into_any_element()
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(back)
+            .child(page_header(
+                theme,
+                "存储 · 测试模式".into(),
+                "已缓存的音乐".into(),
+                format!(
+                    "{} 首 · 缓存音频可在音源关闭时播放，存为永久不会重复下载",
+                    self.cached_music.len()
+                ),
+                actions.into_any_element(),
+                compact,
+            ))
+            .child(body);
+        page_scroll(
+            theme,
+            content.into_any_element(),
+            PAGE_MAX_W,
+            &self.main_page_scroll,
+            compact,
+        )
+    }
+
+    fn render_cached_track_page(
+        &self,
+        id: &chordal_core::model::TrackId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = self.is_phone();
+        let weak = cx.entity().downgrade();
+        let Some((index, item)) = self
+            .cached_music
+            .iter()
+            .enumerate()
+            .find(|(_, item)| &item.track.id == id)
+        else {
+            return page_scroll(
+                theme,
+                div()
+                    .child("缓存文件已不存在，请返回列表刷新。")
+                    .into_any_element(),
+                PAGE_MAX_W,
+                &self.main_page_scroll,
+                compact,
+            );
+        };
+        let track = &item.track;
+        let artists = track
+            .artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        let album = track
+            .album
+            .as_ref()
+            .map(|album| album.name.as_str())
+            .unwrap_or("未知专辑");
+        let source = match &track.origin {
+            TrackOrigin::Remote { source } => self
+                .registry
+                .snapshot()
+                .into_iter()
+                .find(|slot| &slot.info.id == source)
+                .map(|slot| slot.info.display_name)
+                .unwrap_or_else(|| source.0.clone()),
+            TrackOrigin::Local { .. } => "本地".into(),
+        };
+        let permanent = self.downloads.path_for(&track.id).is_some();
+        let id = track.id.clone();
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.0));
+        let weak_play = weak.clone();
+        actions = actions.child(crate::widgets::text_button_with_height(
+            theme,
+            "播放",
+            true,
+            if compact { 40.0 } else { 30.0 },
+            move |_, _, cx| {
+                let _ = weak_play.update(cx, |app, cx| app.play_cached_track(index, cx));
+            },
+        ));
+        let weak_save = weak.clone();
+        let save_id = id.clone();
+        actions = actions.child(crate::widgets::text_button_with_height(
+            theme,
+            if permanent {
+                "已存为永久"
+            } else {
+                "存为永久"
+            },
+            false,
+            if compact { 40.0 } else { 30.0 },
+            move |_, _, cx| {
+                let _ = weak_save.update(cx, |app, cx| {
+                    app.save_cached_track_permanent(&save_id, cx);
+                });
+            },
+        ));
+        let detail_row = |label: &'static str, value: String| {
+            div()
+                .w_full()
+                .py(px(11.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_faint)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text)
+                        .child(value),
+                )
+                .into_any_element()
+        };
+        let details = div()
+            .w_full()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface_alt)
+            .px(px(16.0))
+            .flex()
+            .flex_col()
+            .child(detail_row("标题", track.title.clone()))
+            .child(detail_row("艺人", artists))
+            .child(detail_row("专辑", album.into()))
+            .child(detail_row("音源", source))
+            .child(detail_row("时长", fmt_ms(track.duration_ms.unwrap_or(0))))
+            .child(detail_row(
+                "缓存文件",
+                format!(
+                    "{} · {}",
+                    item.format.to_uppercase(),
+                    chordal_core::mem::format_bytes(item.size)
+                ),
+            ))
+            .child(detail_row("曲目 ID", track.id.id.clone()))
+            .child(detail_row(
+                "永久保存位置",
+                self.downloads.root().display().to_string(),
+            ));
+        let back = {
+            let weak = weak.clone();
+            back_row(theme, "返回缓存列表", compact, move |_, _, cx| {
+                let _ = weak.update(cx, |app, cx| app.close_main_page(cx));
+            })
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(back)
+            .child(page_header(
+                theme,
+                "缓存详情".into(),
+                track.title.clone(),
+                "查看缓存文件信息，或直接从缓存存为永久".to_string(),
+                actions.into_any_element(),
+                compact,
+            ))
+            .child(details);
+        page_scroll(
+            theme,
+            content.into_any_element(),
+            PAGE_MAX_W,
+            &self.main_page_scroll,
+            compact,
+        )
     }
 
     // ================= 音源页 =================

@@ -210,6 +210,11 @@ impl ChordialApp {
 
         let persistence = crate::storage::JsonWriter::new();
         let playlists = PlaylistStore::load_default_with_writer(Some(persistence.clone()));
+        let cached_music = Arc::new(if cfg.audio_cache_test_mode {
+            crate::cached_music::CachedAudio::list(&cache)
+        } else {
+            Vec::new()
+        });
         let mut app = Self {
             registry,
             player,
@@ -219,6 +224,9 @@ impl ChordialApp {
             config: cfg.clone(),
             persistence,
             downloads: Arc::new(DownloadStore::open(cfg.download_dir.clone())),
+            cached_music,
+            audio_cache_in_flight: HashSet::new(),
+            permanent_save_in_flight: HashSet::new(),
             source_preference: cfg.source_preference,
             source_configs: cfg.sources.clone(),
             playlists,

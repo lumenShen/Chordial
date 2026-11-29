@@ -139,6 +139,14 @@ Blade/Metal shader 同步修改但未在本机运行。
 与 mouse-down 兜底：返回 HTCAPTION 时客户区收不到 mouse-down，两条路径不会
 同时触发。
 
+## Windows resize / 全屏帧稳定性
+
+- `platform/windows/directx_renderer.rs`：主 render target 每帧先清成不透明星黑，
+  避免场景未覆盖或首帧绘制时露出桌面；`resize()` 重建资源后立即清一次同样颜色，
+  防止新 swap-chain buffer 在下一帧前处于未定义状态。
+- `platform/windows/window.rs`：全屏切换补发 `WM_SIZE` 前跳过最小化窗口和
+  `≤1×1` 的客户区，避免把伪尺寸写进 GPUI viewport。
+
 ## 300Hz 帧调度与绘制补丁
 
 为支持 300Hz 显示与高回报率输入，另加了以下与歌词无关的改动：
@@ -255,6 +263,10 @@ Blade/Metal shader 同步修改但未在本机运行。
   修复的崩溃：后台切回时 `blade_atlas.rs:78` 索引空 storage +
   `RefCell already borrowed` 双重 panic（SIGABRT）。
 - **Surface 已销毁时不驱动绘制**：`on_frame` 在 `renderer.is_none()` 时直接返回。
+- **Android 16 Surface 像素格式**：`bridge.rs` 在发布 `ANativeWindow` 前调用
+  `ANativeWindow_setBuffersGeometry(..., RGBA8888)`。广色域窗口可能默认申请
+  Android 16 新增的 RGBA10101010，而部分 Adreno gralloc 不支持该格式，导致
+  Surface 全黑；Blade 只输出 8-bit SDR，因此在原生入口统一固定格式。
 
 - `src/text_system.rs`：Android 的默认回退字体栈插入 `Roboto`。应用里显式
   指定的桌面字体（如歌词页曾经写死的 “Segoe UI”）在移动端没有同名字体，

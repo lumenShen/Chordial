@@ -19,6 +19,8 @@ impl ChordialApp {
                 MainPage::ManageSources => "管理音源".to_string(),
                 MainPage::NewSource => "新增音源".to_string(),
                 MainPage::EditSource(_) => "编辑音源".to_string(),
+                MainPage::CachedMusic => "已缓存的音乐".to_string(),
+                MainPage::CachedTrack(_) => "缓存详情".to_string(),
                 MainPage::Playlist(id) => self
                     .playlists
                     .playlists()

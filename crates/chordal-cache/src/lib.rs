@@ -245,6 +245,42 @@ impl ObjectCache {
         self.inner.read().ok()?.entries.get(key).cloned()
     }
 
+    pub fn entries(&self) -> Vec<ObjectMeta> {
+        self.inner
+            .read()
+            .map(|inner| inner.entries.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// 返回可直接交给播放器的缓存文件路径，并更新 LRU 访问时间。
+    pub fn path_for(&self, key: &str) -> Option<PathBuf> {
+        let (path, hash, file, size) = {
+            let inner = self.inner.read().ok()?;
+            let meta = inner.entries.get(key)?;
+            (
+                inner.root.join(&meta.file),
+                meta.hash,
+                meta.file.clone(),
+                meta.size,
+            )
+        };
+        if !fs::metadata(&path)
+            .map(|meta| meta.is_file() && meta.len() == size)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        if let Ok(mut inner) = self.inner.write()
+            && let Some(entry) = inner.entries.get_mut(key)
+            && entry.hash == hash
+            && entry.file == file
+            && entry.size == size
+        {
+            entry.last_access = now_secs();
+        }
+        Some(path)
+    }
+
     /// 读 JSON 对象。
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
         let obj = self.get(key)?;
@@ -806,6 +842,20 @@ mod tests {
             }
         }
         writer.join().unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn entries_and_playback_path_expose_complete_objects() {
+        let root = temp_root("entries");
+        let cache = open(&root, 1024);
+        let key = object_key("netease", "audio", "42");
+        cache.put(&key, b"audio", CacheTags::default());
+        assert_eq!(cache.entries().len(), 1);
+        let path = cache.path_for(&key).expect("cached audio path");
+        assert_eq!(fs::read(path).unwrap(), b"audio");
+        fs::write(root.join(cache.meta(&key).unwrap().file), b"bad").unwrap();
+        assert!(cache.path_for(&key).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 

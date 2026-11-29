@@ -247,6 +247,19 @@ mod tests {
     }
 
     #[test]
+    fn probes_cached_audio_without_a_media_extension() {
+        let path =
+            std::env::temp_dir().join(format!("chordial-cache-decode-{}.bin", std::process::id()));
+        write_wav(&path, 48_000, 2, 480);
+        let mut decoder = AudioDecoder::open_file(&path).unwrap();
+        assert_eq!(decoder.sample_rate(), 48_000);
+        let mut out = Vec::new();
+        assert!(decoder.next_block(&mut out).unwrap());
+        assert!(!out.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn decoded_blocks_keep_declared_spec() {
         let path = std::env::temp_dir().join(format!(
             "chordial-decode-block-{}-{}.wav",

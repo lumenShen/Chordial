@@ -215,6 +215,28 @@ impl ChordialApp {
                 }),
             )
         };
+        let cached_music = self.config.audio_cache_test_mode.then(|| {
+            let weak = weak.clone();
+            drawer_row(
+                theme,
+                phone_main,
+                crate::icons::Icon::Drive,
+                "drawer-phone-cached-music".into(),
+                "已缓存的音乐".into(),
+                format!("{} 首", self.cached_music.len()),
+                matches!(
+                    self.page,
+                    Some(MainPage::CachedMusic) | Some(MainPage::CachedTrack(_))
+                ),
+                Box::new(move |_, _, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.phone_page = PhonePage::Browse;
+                        app.close_drawer(cx);
+                        app.open_cached_music(cx);
+                    });
+                }),
+            )
+        });
         let search = {
             let weak = weak.clone();
             drawer_row(
@@ -293,6 +315,9 @@ impl ChordialApp {
             .child(library)
             .child(search)
             .child(player);
+        if let Some(cached_music) = cached_music {
+            body = body.child(cached_music);
+        }
         if let Some(lyrics) = lyrics {
             body = body.child(lyrics);
         }

@@ -34,6 +34,14 @@ impl ChordialApp {
 
         // 显式下载优先：下载文件是“本地资产”，不占缓存配额，也不再请求网络。
         let downloaded = self.downloads.path_for(&track_id);
+        let cached = self
+            .config
+            .audio_cache_test_mode
+            .then(|| {
+                self.cache
+                    .path_for(&crate::cached_music::audio_key(&track_id))
+            })
+            .flatten();
         // 源实例当前是否活跃。关闭/删除后不再解析远端，但可以从已启用的
         // 本地库按跨源身份键找替代副本。
         let source_available = self.registry.get(&source_id).is_some();
@@ -58,7 +66,7 @@ impl ChordialApp {
             None
         };
 
-        if !source_available && downloaded.is_none() && local_match.is_none() {
+        if !source_available && downloaded.is_none() && cached.is_none() && local_match.is_none() {
             let name = self
                 .source_config_by_id(&source_id.0)
                 .map(|source| source.name.clone())
@@ -80,6 +88,12 @@ impl ChordialApp {
         if let Some(path) = downloaded {
             self.player.play(StreamHandle::File(path), title, 0);
             self.info_message = Some("播放已下载文件（不占缓存配额）".into());
+            cx.notify();
+            return;
+        }
+        if let Some(path) = cached {
+            self.player.play(StreamHandle::File(path), title, 0);
+            self.info_message = Some("播放缓存音频（离线可用）".into());
             cx.notify();
             return;
         }
@@ -151,6 +165,12 @@ impl ChordialApp {
                 }
                 match remote_handle {
                     Some(handle) => {
+                        if let StreamHandle::Url(url) = &handle {
+                            let hint = remote_quality
+                                .as_ref()
+                                .and_then(|quality| quality.codec.clone());
+                            app.cache_audio_for_track(track.clone(), url.clone(), hint, cx);
+                        }
                         app.player.play(handle, title.clone(), 0);
                         if let Some(current) = app.current_track.as_mut() {
                             current.quality = Some(remote_label.clone());
@@ -198,6 +218,7 @@ impl ChordialApp {
                 .as_ref()
                 .map(|c| c.tracks.clone())
                 .unwrap_or_else(|| Arc::new(Vec::new())),
+            QueueList::Cached => self.cached_tracks(),
         };
         if index >= tracks.len() {
             return;

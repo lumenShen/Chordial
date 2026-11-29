@@ -71,3 +71,36 @@ Vulkan 1.2 及更早的驱动仍走 KHR 路径，行为不变。
 
 **改动**：`Device.timeline_semaphore` 改为 `enum TimelineSemaphore { Core, Khr }`；
 `vkGetDeviceProcAddr("vkWaitSemaphores")` 可用时走核心入口，否则保持 KHR。
+
+## 补丁 5：图形管线创建失败诊断
+
+**问题**：`create_graphics_pipelines` 失败时只 `unwrap` `VkResult`，Android release
+无法从 logcat 判断是哪条管线、哪个 shader entry point 或附件格式触发驱动错误。
+
+**改动**（`src/vulkan/pipeline.rs`）：失败信息补充管线名、vertex/fragment
+entry point、颜色/深度/模板格式与采样数，便于定位 Adreno 等驱动的 shader
+链接兼容问题。成功路径行为不变。
+
+## 补丁 6：Adreno inline uniform block 回退到 UBO
+
+**问题**：Qualcomm/Adreno 驱动在 inline uniform block 与跨 stage varying
+组合时会在 `vkCreateGraphicsPipelines` 阶段报 `Failed to link shaders`。
+GPUI 第一条 `quads` 管线同时包含 16 字节 `globals`（IUB）和六组 varying，
+在 Redmi Turbo 3 / Android 16 上必现，Rust 线程 panic 后 Android 进程仍存活，
+画面保持全黑。对应上游修复：`kvark/blade@2c244c9`。
+
+**改动**（参考上游并保留本仓库已提升扩展的判断逻辑）：
+
+- `src/vulkan/init.rs`：IUB 扩展改为可选；Qualcomm vendor `0x5143` 的
+  `max_inline_uniform_block_size` 固定为 0，扩展/feature 仅在实际使用时启用；
+  记录 `minUniformBufferOffsetAlignment`。
+- `src/vulkan/pipeline.rs`：`Plain` binding 在 IUB 不可用时选择普通
+  `UNIFORM_BUFFER`，并在 descriptor layout 记录哪些 binding 仍使用 IUB。
+- `src/vulkan/mod.rs` / `src/vulkan/command.rs`：每个 command buffer 分配
+  1 MiB host-visible scratch arena；UBO 参数按设备对齐写入 arena，再写
+  `DescriptorBufferInfo`。arena 每帧重置，command buffer 销毁时释放。
+- `src/vulkan/descriptor.rs`：descriptor pool 始终包含 UBO，仅按需包含 IUB。
+- `src/vulkan/resource.rs`：buffer usage 增加 `UNIFORM_BUFFER`。
+
+其他 GPU 保持原 IUB 路径；SPIR-V 版本、shader entry point、混合/深度/采样
+状态均不变。

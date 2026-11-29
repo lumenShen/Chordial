@@ -154,27 +154,7 @@ impl DownloadStore {
             .unwrap_or("")
             .to_string();
         let ext = audio_extension(url, &content_type, format_hint);
-        let artist = track
-            .artists
-            .first()
-            .map(|a| a.name.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("未知艺人");
-        let album = track
-            .album
-            .as_ref()
-            .map(|a| a.name.as_str())
-            .filter(|s| !s.is_empty());
-        let mut rel = PathBuf::from(sanitize_component(artist));
-        if let Some(album) = album {
-            rel.push(sanitize_component(album));
-        }
-        rel.push(format!(
-            "{} [{}].{}",
-            sanitize_component(&track.title),
-            track.id.id,
-            ext
-        ));
+        let rel = self.relative_path(track, &ext);
         let dest = self.unique_path(&rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
@@ -231,6 +211,75 @@ impl DownloadStore {
             "track downloaded"
         );
         Ok(dest)
+    }
+
+    /// 把已经在内存中的音频保存为永久文件，不发起网络请求。
+    pub fn save_blocking(
+        &self,
+        track: &Track,
+        bytes: &[u8],
+        format_hint: Option<&str>,
+        extras: &DownloadExtras,
+    ) -> Result<PathBuf, String> {
+        if let Some(path) = self.path_for(&track.id) {
+            return Ok(path);
+        }
+        if bytes.is_empty() {
+            return Err("缓存音频为空".into());
+        }
+        let ext = audio_extension("", "", format_hint);
+        let dest = self.unique_path(&self.relative_path(track, &ext));
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        }
+        chordal_core::fs::atomic_write(&dest, bytes).map_err(|e| format!("保存文件失败：{e}"))?;
+        if let Err(error) = self.enrich_file_blocking(&dest, track, extras) {
+            tracing::warn!(
+                target: "chordial::download",
+                track = %track.id,
+                path = %dest.display(),
+                %error,
+                "failed to write cached track metadata"
+            );
+        }
+        self.register_file(track, &dest);
+        Ok(dest)
+    }
+
+    fn relative_path(&self, track: &Track, ext: &str) -> PathBuf {
+        let artist = track
+            .artists
+            .first()
+            .map(|a| a.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未知艺人");
+        let album = track
+            .album
+            .as_ref()
+            .map(|a| a.name.as_str())
+            .filter(|s| !s.is_empty());
+        let mut rel = PathBuf::from(sanitize_component(artist));
+        if let Some(album) = album {
+            rel.push(sanitize_component(album));
+        }
+        rel.push(format!(
+            "{} [{}].{}",
+            sanitize_component(&track.title),
+            track.id.id,
+            ext
+        ));
+        rel
+    }
+
+    fn register_file(&self, track: &Track, dest: &Path) {
+        if let Ok(mut entries) = self.entries.write() {
+            let rel = dest
+                .strip_prefix(&self.root)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| dest.to_path_buf());
+            entries.insert(entry_key(&track.id), rel);
+        }
+        self.flush();
     }
 
     fn unique_path(&self, rel: &Path) -> PathBuf {
@@ -487,7 +536,7 @@ fn sanitize_component(raw: &str) -> String {
     }
 }
 
-fn audio_extension(url: &str, content_type: &str, format_hint: Option<&str>) -> String {
+pub(crate) fn audio_extension(url: &str, content_type: &str, format_hint: Option<&str>) -> String {
     if let Some(hint) = format_hint {
         let hint = hint.to_ascii_lowercase();
         if matches!(
@@ -601,6 +650,58 @@ mod tests {
         drop(store);
         let store = DownloadStore::open(root.clone());
         assert!(store.path_for(&id).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saves_cached_bytes_as_permanent_track() {
+        let root = std::env::temp_dir().join(format!("chordial-cache-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let track = Track::new(
+            TrackId::new(SourceId::new("netease"), "42"),
+            "海阔天空",
+            vec![chordal_core::model::ArtistRef {
+                id: None,
+                name: "Beyond".into(),
+            }],
+            Some(chordal_core::model::AlbumRef {
+                id: None,
+                name: "乐与怒".into(),
+                cover: None,
+            }),
+            Some(326_000),
+            TrackOrigin::Remote {
+                source: SourceId::new("netease"),
+            },
+        );
+        let store = DownloadStore::open(root.clone());
+        let path = store
+            .save_blocking(
+                &track,
+                &minimal_wav(),
+                Some("wav"),
+                &DownloadExtras::default(),
+            )
+            .unwrap();
+        assert!(path.is_file());
+        assert_eq!(store.path_for(&track.id), Some(path.clone()));
+        let tagged = lofty::read_from_path(&path).unwrap();
+        assert_eq!(
+            tagged.primary_tag().unwrap().title().as_deref(),
+            Some("海阔天空")
+        );
+        assert_eq!(
+            store
+                .save_blocking(
+                    &track,
+                    &minimal_wav(),
+                    Some("wav"),
+                    &DownloadExtras::default(),
+                )
+                .unwrap(),
+            path
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

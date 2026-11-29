@@ -29,6 +29,18 @@ pub(super) fn install_panic_hook() {
             let thread_name = thread.name().unwrap_or("<unnamed>");
             let backtrace = Backtrace::force_capture().to_string();
 
+            // Android 的 stderr 不进入 logcat；显式转发 panic，避免 release
+            // 应用黑屏时只能从不可读的私有目录里取崩溃报告。
+            #[cfg(target_os = "android")]
+            log::error!(
+                target: "chordial::panic",
+                "panic: {}\nthread={}\nlocation={}\n{}",
+                message,
+                thread_name,
+                location.as_deref().unwrap_or("<unknown>"),
+                backtrace,
+            );
+
             match write_panic_report(ctx, &message, location.as_deref(), thread_name, &backtrace) {
                 Ok(path) => {
                     let _ = writeln!(

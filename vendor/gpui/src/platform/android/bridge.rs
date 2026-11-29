@@ -217,6 +217,24 @@ pub fn surface_created(env: &mut Env<'_>, surface: &JObject<'_>) -> Result<(), S
     let window =
         NonNull::new(window).ok_or_else(|| "ANativeWindow_fromSurface returned null".to_owned())?;
     unsafe { ANativeWindow_acquire(window.as_ptr()) };
+    // Android 16 的广色域窗口可能把 SurfaceView 提升为 RGBA10101010，
+    // 而 Blade 只输出 8-bit SDR。强制 native window 使用 RGBA8888，避免
+    // 不支持的 gralloc 格式和后续 swapchain/pipeline 创建失败。
+    let result = unsafe {
+        ANativeWindow_setBuffersGeometry(
+            window.as_ptr(),
+            0,
+            0,
+            AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+        )
+    };
+    if result != 0 {
+        unsafe { ANativeWindow_release(window.as_ptr()) };
+        return Err(format!(
+            "ANativeWindow_setBuffersGeometry(RGBA8888) failed: {result}"
+        ));
+    }
+    log::info!("Android surface buffer format forced to RGBA8888");
     *bridge.surface.lock().expect("Android surface lock") = Some(window.as_ptr() as usize);
     bridge.surface_ready.notify_all();
     bridge.send(AndroidEvent::SurfaceCreated);
@@ -355,4 +373,12 @@ unsafe extern "C" {
     fn ANativeWindow_fromSurface(env: *mut sys::JNIEnv, surface: sys::jobject) -> *mut c_void;
     fn ANativeWindow_acquire(window: *mut c_void);
     fn ANativeWindow_release(window: *mut c_void);
+    fn ANativeWindow_setBuffersGeometry(
+        window: *mut c_void,
+        width: i32,
+        height: i32,
+        format: i32,
+    ) -> i32;
 }
+
+const AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM: i32 = 1;

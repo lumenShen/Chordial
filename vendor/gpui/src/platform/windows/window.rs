@@ -320,16 +320,22 @@ impl WindowsWindowInner {
                 // 不补发的话 renderer 仍是旧 drawable 尺寸，app 的 viewport 也停在
                 // 旧逻辑尺寸：窗口新增区域保持透明，共享舞台/封面会按旧坐标重叠。
                 let mut client = RECT::default();
-                if unsafe { GetClientRect(this.hwnd, &mut client) }.is_ok() {
-                    let width = (client.right - client.left).max(1) as isize;
-                    let height = (client.bottom - client.top).max(1) as isize;
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(this.hwnd),
-                            WM_SIZE,
-                            WPARAM(SIZE_RESTORED as usize),
-                            LPARAM(((height & 0xFFFF) << 16) | (width & 0xFFFF)),
-                        );
+                if unsafe {
+                    !IsIconic(this.hwnd).as_bool() && GetClientRect(this.hwnd, &mut client).is_ok()
+                } {
+                    let width = client.right - client.left;
+                    let height = client.bottom - client.top;
+                    if width > 1 && height > 1 {
+                        let width = width as isize;
+                        let height = height as isize;
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(this.hwnd),
+                                WM_SIZE,
+                                WPARAM(SIZE_RESTORED as usize),
+                                LPARAM(((height & 0xFFFF) << 16) | (width & 0xFFFF)),
+                            );
+                        }
                     }
                 }
             })

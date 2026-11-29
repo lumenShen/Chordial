@@ -829,7 +829,11 @@ impl ChordialApp {
     }
 
     pub(super) fn close_main_page(&mut self, cx: &mut Context<Self>) {
-        self.page = None;
+        self.page = if matches!(self.page, Some(MainPage::CachedTrack(_))) {
+            Some(MainPage::CachedMusic)
+        } else {
+            None
+        };
         cx.notify();
     }
 

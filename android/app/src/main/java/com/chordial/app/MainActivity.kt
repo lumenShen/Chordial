@@ -3,8 +3,10 @@ package com.chordial.app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -44,6 +46,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Chordial 输出 SDR。Android 16 可能根据广色域屏幕自动把窗口升级为
+        // 10-bit Surface，显式选择默认颜色模式，避免不兼容的 gralloc 格式。
+        window.setColorMode(ActivityInfo.COLOR_MODE_DEFAULT)
         // 沉浸式：内容铺满整个屏幕（状态栏/导航栏/刘海之下），由 Rust 侧
         // 读取安全区后给顶栏与底部控件加内边距；系统栏本身保持透明。
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -65,6 +70,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         root = FrameLayout(this)
         surfaceView = SurfaceView(this)
+        // Android 16 的广色域窗口可能默认申请 RGBA_10101010；部分 Adreno
+        // 设备的 gralloc 并不支持该格式，会导致 Surface 全黑。Chordial 当前
+        // 输出 SDR，显式固定为 RGBA8888，避免平台替我们升级像素格式。
+        surfaceView.holder.setFormat(PixelFormat.RGBA_8888)
         surfaceView.holder.addCallback(this)
         root.addView(
             surfaceView,

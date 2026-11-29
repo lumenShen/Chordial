@@ -5,6 +5,15 @@
 use super::*;
 use crate::motion::{CubicBezier, MotionTween, PROGRESS_TOL, scaled_duration};
 
+fn should_finish_immersive_exit(
+    dock_collapsing: bool,
+    dock_done: bool,
+    stage_request_pending: bool,
+    stage_active: bool,
+) -> bool {
+    dock_collapsing && dock_done && !stage_request_pending && !stage_active
+}
+
 fn cover_scale_tween(from: f32, playing: bool, now: Instant, duration: f32) -> MotionTween {
     let (base, curve) = if playing {
         (
@@ -285,15 +294,21 @@ impl ChordialApp {
         }
         // 统一弹簧管线：一次性清理所有收敛通道，并把完成事件变成副作用。
         let events = self.motion.advance(now);
-        if events.immersive_exit_done
-            && self.stage_request.is_none()
-            && self
-                .motion
+        let should_finish_exit = should_finish_immersive_exit(
+            self.motion.dock_collapsing,
+            self.motion
+                .dock
+                .as_ref()
+                .is_none_or(|spring| spring.done(now)),
+            self.stage_request.is_some(),
+            self.motion
                 .stage
                 .as_ref()
-                .is_none_or(|spring| !spring.active(now))
-        {
-            // 收起弹簧与共享元素都落点后才真正卸载沉浸子树。
+                .is_some_and(|spring| spring.active(now)),
+        );
+        if should_finish_exit {
+            // 收起弹簧与共享元素都落点后才真正卸载沉浸子树。退出条件必须
+            // 由持久状态推导，不能依赖 advance() 的一次性完成事件。
             self.finish_immersive_exit(cx);
         }
         if let Some(target) = events.phone_sheet_target
@@ -625,6 +640,14 @@ mod tests {
         assert!(half > 0.75 && half < 1.0, "half={half}");
         assert!(!tween.done(now + Duration::from_millis(599)));
         assert_eq!(tween.value(now + Duration::from_millis(600)), 0.75);
+    }
+
+    #[test]
+    fn immersive_exit_waits_for_pending_geometry_without_losing_completion() {
+        assert!(!should_finish_immersive_exit(true, true, true, false));
+        assert!(!should_finish_immersive_exit(true, true, false, true));
+        assert!(should_finish_immersive_exit(true, true, false, false));
+        assert!(!should_finish_immersive_exit(false, true, false, false));
     }
 
     #[test]

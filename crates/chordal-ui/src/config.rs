@@ -190,6 +190,9 @@ pub struct AppConfig {
     /// 对象缓存上限（字节），默认 5 GiB。
     #[serde(default = "default_cache_limit")]
     pub cache_limit_bytes: u64,
+    /// 缓存存储测试模式：缓存在线音频本体并显示缓存音乐入口。
+    #[serde(default)]
+    pub audio_cache_test_mode: bool,
     /// 显式下载目录（不占对象缓存配额）。
     #[serde(default = "default_download_dir")]
     pub download_dir: PathBuf,
@@ -463,6 +466,7 @@ impl Default for AppConfig {
             appearance: Appearance::Light,
             cache_dir: default_cache_dir(),
             cache_limit_bytes: default_cache_limit(),
+            audio_cache_test_mode: false,
             download_dir: default_download_dir(),
             source_preference: SourcePreference::Auto,
             smooth_scroll: false,

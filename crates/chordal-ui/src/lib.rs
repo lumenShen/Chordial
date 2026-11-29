@@ -6,6 +6,7 @@ mod actions;
 mod app;
 mod autoeq;
 mod bubble;
+mod cached_music;
 mod config;
 mod crash_log;
 mod downloads;

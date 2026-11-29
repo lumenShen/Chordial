@@ -15,9 +15,6 @@ impl ChordialApp {
         let width = self.viewport_width;
         let height = self.viewport_height;
         let panel_w = 238.0;
-        let panel_h = 414.0;
-        let x = menu.x.min((width - panel_w - 8.0).max(8.0)).max(8.0);
-        let y = menu.y.min((height - panel_h - 12.0).max(44.0)).max(44.0);
 
         let item =
             |icon: crate::icons::Icon,
@@ -63,6 +60,13 @@ impl ChordialApp {
             .collect::<Vec<_>>()
             .join(" / ");
         let (list, index) = (menu.list, menu.index);
+        let panel_h = if list == QueueList::Cached {
+            482.0
+        } else {
+            414.0
+        };
+        let x = menu.x.min((width - panel_w - 8.0).max(8.0)).max(8.0);
+        let y = menu.y.min((height - panel_h - 12.0).max(44.0)).max(44.0);
         let menu_is_current = menu.is_current;
         let mut rows: Vec<AnyElement> = Vec::new();
         {
@@ -85,6 +89,33 @@ impl ChordialApp {
                         } else {
                             app.play_from_list(list, index, cx);
                         }
+                    });
+                }),
+            ));
+        }
+        if list == QueueList::Cached {
+            let weak_detail = weak.clone();
+            rows.push(item(
+                crate::icons::Icon::Drive,
+                "查看缓存详情",
+                false,
+                Box::new(move |_, _, cx| {
+                    let _ = weak_detail.update(cx, |app, cx| {
+                        app.track_menu = None;
+                        app.open_cached_track(index, cx);
+                    });
+                }),
+            ));
+            let weak = weak.clone();
+            let id = menu.track.id.clone();
+            rows.push(item(
+                crate::icons::Icon::Download,
+                "存为永久",
+                false,
+                Box::new(move |_, _, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.track_menu = None;
+                        app.save_cached_track_permanent(&id, cx);
                     });
                 }),
             ));
@@ -169,7 +200,7 @@ impl ChordialApp {
                 }),
             ));
         }
-        {
+        if list != QueueList::Cached {
             let weak = weak.clone();
             rows.push(item(
                 crate::icons::Icon::Check,

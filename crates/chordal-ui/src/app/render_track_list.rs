@@ -216,14 +216,24 @@ impl ChordialApp {
                 .opacity(0.55)
                 .hover(|s| s.bg(theme.surface_alt).opacity(1.0))
                 .child(crate::icons::icon(
-                    crate::icons::Icon::Plus,
+                    if list == QueueList::Cached {
+                        crate::icons::Icon::Download
+                    } else {
+                        crate::icons::Icon::Plus
+                    },
                     13.0,
                     theme.text_faint,
                 ))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     if let Some(track) = track.clone() {
-                        let _ = weak.update(cx, |app, cx| app.queue_append(track, cx));
+                        let _ = weak.update(cx, |app, cx| {
+                            if list == QueueList::Cached {
+                                app.save_cached_track_permanent(&track.id, cx);
+                            } else {
+                                app.queue_append(track, cx);
+                            }
+                        });
                     }
                 })
                 .into_any_element()
@@ -306,6 +316,8 @@ impl ChordialApp {
                     }
                     if app.selection.is_some() {
                         app.toggle_selection(index, cx);
+                    } else if list == QueueList::Cached {
+                        app.open_cached_track(index, cx);
                     } else {
                         app.play_from_list(list, index, cx);
                     }

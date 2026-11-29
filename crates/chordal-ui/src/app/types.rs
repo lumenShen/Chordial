@@ -18,6 +18,7 @@ pub(super) enum QueueList {
     Library,
     Queue,
     Collection,
+    Cached,
 }
 
 /// 当前队列的续接追踪：私人 FM 播放时记录所追踪的音源与在途状态。
@@ -48,6 +49,10 @@ pub(super) enum MainPage {
     EditSource(SourceId),
     /// 本地/订阅歌单页。
     Playlist(chordal_core::playlist::PlaylistId),
+    /// 测试模式下的已缓存音频列表。
+    CachedMusic,
+    /// 单条缓存音频的详情。
+    CachedTrack(chordal_core::model::TrackId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

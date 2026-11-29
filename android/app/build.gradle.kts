@@ -26,7 +26,7 @@ val abis: List<String> =
 val appVersionName: String =
     providers.gradleProperty("chordial.versionName").orNull
         ?: providers.environmentVariable("CHORDAL_VERSION_NAME").orNull
-        ?: "2.0.0"
+        ?: "2.0.1"
 val appVersionCode: Int =
     providers.gradleProperty("chordial.versionCode").orNull?.toIntOrNull()
         ?: providers.environmentVariable("CHORDAL_VERSION_CODE").orNull?.toIntOrNull()

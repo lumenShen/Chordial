@@ -36,6 +36,7 @@ dirs = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui = { workspace = true, features = ["android"] }
+log = "0.4"
 
 # 崩溃兜底：Unix 安装致命信号处理，Windows 安装 unhandled exception filter。
 [target.'cfg(unix)'.dependencies]

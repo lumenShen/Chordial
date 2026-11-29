@@ -352,6 +352,58 @@ impl ChordialApp {
                             cx.notify();
                         });
                     })
+            })
+            .when(self.config.audio_cache_test_mode, |list| {
+                let active = matches!(
+                    self.page,
+                    Some(MainPage::CachedMusic) | Some(MainPage::CachedTrack(_))
+                );
+                let weak = weak.clone();
+                list.child(
+                    div()
+                        .id("nav-cached-music")
+                        .h(px(32.0))
+                        .px(px(9.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.0))
+                        .bg(if active {
+                            theme.active
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|s| s.bg(theme.hover))
+                        .cursor_pointer()
+                        .child(crate::icons::icon(
+                            crate::icons::Icon::Drive,
+                            14.0,
+                            theme.text_dim,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .font_weight(if active {
+                                    gpui::FontWeight::MEDIUM
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .text_color(theme.text)
+                                .text_ellipsis()
+                                .child("已缓存的音乐"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_faint)
+                                .child(SharedString::from(self.cached_music.len().to_string())),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |app, cx| app.open_cached_music(cx));
+                        }),
+                )
             });
 
         // ---------- 音源 ----------

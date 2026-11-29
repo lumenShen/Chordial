@@ -1,5 +1,5 @@
 use ash::vk;
-use std::{str, time::Duration};
+use std::{ptr, str, time::Duration};
 
 impl super::CrashHandler {
     fn add_marker(&mut self, marker: &str) -> u32 {
@@ -52,7 +52,40 @@ impl super::PipelineContext<'_> {
 
 impl<T: bytemuck::Pod> crate::ShaderBindable for T {
     fn bind_to(&self, ctx: &mut super::PipelineContext, index: u32) {
-        ctx.write(index, *self);
+        if ctx.inline_uniform_mask & (1u64 << index) != 0 {
+            ctx.write(index, *self);
+        } else {
+            let scratch = ctx
+                .scratch
+                .as_mut()
+                .expect("scratch buffer required for UBO binding");
+            let data = bytemuck::bytes_of(self);
+            let aligned_offset =
+                (scratch.offset + scratch.alignment - 1) & !(scratch.alignment - 1);
+            let end = aligned_offset + data.len() as u64;
+            assert!(
+                end <= scratch.capacity,
+                "scratch buffer overflow: needed {end}, capacity {}",
+                scratch.capacity,
+            );
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    scratch.mapped.add(aligned_offset as usize),
+                    data.len(),
+                );
+            }
+            scratch.offset = end;
+            let buffer = scratch.raw;
+            ctx.write(
+                index,
+                vk::DescriptorBufferInfo {
+                    buffer,
+                    offset: aligned_offset,
+                    range: data.len() as u64,
+                },
+            );
+        }
     }
 }
 impl crate::ShaderBindable for super::TextureView {
@@ -466,6 +499,9 @@ impl crate::traits::CommandEncoder for super::CommandEncoder {
         let cmd_buf = self.buffers.first_mut().unwrap();
         self.device
             .reset_descriptor_pool(&mut cmd_buf.descriptor_pool);
+        if let Some(ref mut scratch) = cmd_buf.scratch {
+            scratch.offset = 0;
+        }
 
         let vk_info = vk::CommandBufferBeginInfo {
             flags: vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
@@ -840,9 +876,7 @@ impl Drop for super::RenderCommandEncoder<'_> {
                 super::DynamicRendering::Core => {
                     self.device.core.cmd_end_rendering(self.cmd_buf.raw)
                 }
-                super::DynamicRendering::Khr(loader) => {
-                    loader.cmd_end_rendering(self.cmd_buf.raw)
-                }
+                super::DynamicRendering::Khr(loader) => loader.cmd_end_rendering(self.cmd_buf.raw),
             }
         };
         end_pass(self.device, self.cmd_buf.raw);
@@ -918,6 +952,8 @@ impl crate::traits::PipelineEncoder for super::PipelineEncoder<'_, '_> {
             data.fill(super::PipelineContext {
                 update_data: self.update_data.as_mut_slice(),
                 template_offsets: &dsl.template_offsets,
+                scratch: self.cmd_buf.scratch.as_mut(),
+                inline_uniform_mask: dsl.inline_uniform_mask,
             });
         }
 

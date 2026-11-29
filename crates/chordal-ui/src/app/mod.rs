@@ -18,7 +18,7 @@ use chordal_cache::ObjectCache;
 use chordal_core::mem::{self, Gauge};
 use chordal_core::model::{
     AccountState, CollectionId, CollectionKind, CollectionSummary, LoginChallenge, LoginMethod,
-    LoginProgress, SearchKind, SearchQuery, SourceId, StreamHandle, Track, TrackOrigin,
+    LoginProgress, SearchKind, SearchQuery, SourceId, StreamHandle, Track, TrackId, TrackOrigin,
 };
 use chordal_core::perf::PerfScope;
 use chordal_core::registry::{SourceRegistry, SourceSlotSnapshot, SourceStatus};
@@ -73,6 +73,7 @@ use types::*;
 // ---- 按职责拆分出的子模块（纯代码搬移） ----
 mod account;
 mod animations;
+mod cached_music;
 mod eq_actions;
 mod feed_ops;
 mod immersive_layout;
@@ -184,6 +185,9 @@ pub struct ChordialApp {
     persistence: Arc<JsonWriter>,
     /// 显式下载目录，独立于缓存配额。
     downloads: Arc<DownloadStore>,
+    cached_music: Arc<Vec<crate::cached_music::CachedAudio>>,
+    audio_cache_in_flight: HashSet<TrackId>,
+    permanent_save_in_flight: HashSet<TrackId>,
     source_preference: SourcePreference,
     /// 所有音源实例（含未启用的）；注册表负责活跃实例，这里负责管理与展示。
     pub(crate) source_configs: Vec<SourceInstanceConfig>,
@@ -570,6 +574,7 @@ impl Render for ChordialApp {
         self.handle_viewport_class_change(class, cx);
         if size_changed {
             self.apply_lyric_presentation(cx);
+            self.retarget_stage_for_viewport(now, cx);
         }
         self.prepare_stage_transition(now, cx);
         self.cleanup_finished_animations(now, cx);

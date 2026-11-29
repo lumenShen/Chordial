@@ -178,6 +178,7 @@ impl super::Context {
         let mut template_entries = Vec::with_capacity(layout.bindings.len());
         let mut template_offsets = Vec::with_capacity(layout.bindings.len());
         let mut binding_flags = Vec::with_capacity(layout.bindings.len());
+        let mut inline_uniform_mask = 0u64;
         let mut update_offset = 0;
         for (binding_index, (&(_, binding), &access)) in layout
             .bindings
@@ -230,13 +231,33 @@ impl super::Context {
                     1u32,
                     vk::DescriptorBindingFlags::empty(),
                 ),
-                crate::ShaderBinding::Plain { size } => (
-                    vk::DescriptorType::INLINE_UNIFORM_BLOCK_EXT,
-                    1,
-                    size,
-                    vk::DescriptorBindingFlags::empty(),
-                ),
+                crate::ShaderBinding::Plain { size } => {
+                    if size <= self.device.max_inline_uniform_block_size {
+                        (
+                            vk::DescriptorType::INLINE_UNIFORM_BLOCK_EXT,
+                            1,
+                            size,
+                            vk::DescriptorBindingFlags::empty(),
+                        )
+                    } else {
+                        (
+                            vk::DescriptorType::UNIFORM_BUFFER,
+                            mem::size_of::<vk::DescriptorBufferInfo>(),
+                            1u32,
+                            vk::DescriptorBindingFlags::empty(),
+                        )
+                    }
+                }
             };
+
+            if descriptor_type == vk::DescriptorType::INLINE_UNIFORM_BLOCK_EXT {
+                assert_eq!(
+                    descriptor_count % 4,
+                    0,
+                    "inline uniform binding {binding_index} size must be 4-byte aligned",
+                );
+                inline_uniform_mask |= 1u64 << binding_index as u32;
+            }
 
             vk_bindings.push(vk::DescriptorSetLayoutBinding {
                 binding: binding_index as u32,
@@ -286,6 +307,7 @@ impl super::Context {
             update_template,
             template_size: update_offset as u32,
             template_offsets: template_offsets.into_boxed_slice(),
+            inline_uniform_mask,
         }
     }
 
@@ -608,7 +630,17 @@ impl crate::traits::ShaderDevice for super::Context {
             self.device
                 .core
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[create_info], None)
-                .unwrap()
+                .unwrap_or_else(|(_partial, result)| {
+                    panic!(
+                        "Failed to create render pipeline '{}': {result:?}; \
+                         vertex={}, fragment={:?}, color_formats={color_formats:?}, \
+                         depth={d_format:?}, stencil={s_format:?}, samples={:?}",
+                        desc.name,
+                        desc.vertex.entry_point,
+                        desc.fragment.map(|shader| shader.entry_point),
+                        vk_multisample.rasterization_samples,
+                    )
+                })
         };
         let raw = raw_vec.pop().unwrap();
 

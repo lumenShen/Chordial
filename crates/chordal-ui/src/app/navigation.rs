@@ -315,6 +315,92 @@ impl ChordialApp {
         self.ensure_ui_anim_ticker(cx);
     }
 
+    /// 视口变化时保留当前可见几何，并把在途过渡重新瞄向新布局。
+    pub(super) fn retarget_stage_for_viewport(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let active = self.stage_request.is_some()
+            || self.source_stage_transition.is_some()
+            || self
+                .motion
+                .stage
+                .as_ref()
+                .is_some_and(|spring| spring.active(now))
+            || self
+                .motion
+                .dock
+                .as_ref()
+                .is_some_and(|spring| spring.active(now));
+        if !active {
+            return;
+        }
+
+        let to_mode = if self.immersive {
+            self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height)
+        } else {
+            self.source_stage_mode()
+        };
+        let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
+        let safe_area = crate::responsive::SafeArea::current();
+        let (from_mode, from, velocity) = if let Some(request) = self.stage_request.as_ref() {
+            (request.from_mode, request.from, request.velocity)
+        } else if let Some(transition) = self.source_stage_transition {
+            let progress = self.immersive_dock_progress(now, self.viewport_height);
+            (
+                transition.from_mode,
+                transition.geometry(progress),
+                StageGeometry::default(),
+            )
+        } else if let Some(spring) = self.motion.stage.as_ref() {
+            (spring.to_mode(), spring.sample(now), spring.velocity(now))
+        } else {
+            let mode = self.source_stage_mode();
+            let geometry = self
+                .stage_measurements
+                .cached_current(
+                    mode,
+                    self.viewport_width,
+                    self.viewport_height,
+                    safe_area,
+                    cover_scale,
+                    1.0 - self.stage_chrome_visibility(now),
+                )
+                .unwrap_or_else(|| {
+                    crate::layout_morph::immersive_geometry_in(
+                        mode,
+                        self.viewport_width,
+                        self.viewport_height,
+                        safe_area,
+                    )
+                });
+            (mode, geometry, StageGeometry::default())
+        };
+        let source_progress = (from_mode.is_source() || to_mode.is_source()).then(|| {
+            self.motion
+                .dock
+                .as_ref()
+                .map(|spring| {
+                    let sample = spring.sample(now);
+                    (sample.value, sample.velocity)
+                })
+                .unwrap_or_else(|| (self.immersive_dock_progress(now, self.viewport_height), 0.0))
+        });
+        let content = self.capture_shared_stage_content();
+        self.shared_stage_content = Some(content.clone());
+        self.motion.stage = None;
+        self.source_stage_transition = None;
+        self.stage_request = Some(StageRequest {
+            from_mode,
+            from,
+            velocity,
+            to_mode,
+            cover_scale,
+            safe_area,
+            created_at: now,
+            content,
+            source_progress,
+        });
+        self.ensure_ui_anim_ticker(cx);
+    }
+
     pub(super) fn shared_stage_active(&self, now: Instant) -> bool {
         self.stage_request.is_some()
             || self.source_stage_transition.is_some()
@@ -1032,6 +1118,7 @@ impl ChordialApp {
                 .as_ref()
                 .map(|c| c.tracks.clone())
                 .unwrap_or_else(|| Arc::new(Vec::new())),
+            QueueList::Cached => self.cached_tracks(),
         }
     }
 

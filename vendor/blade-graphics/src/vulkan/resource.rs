@@ -297,6 +297,7 @@ impl crate::traits::ResourceDevice for super::Context {
             usage: Buf::TRANSFER_SRC
                 | Buf::TRANSFER_DST
                 | Buf::STORAGE_BUFFER
+                | Buf::UNIFORM_BUFFER
                 | Buf::INDEX_BUFFER
                 | Buf::VERTEX_BUFFER
                 | Buf::INDIRECT_BUFFER,
