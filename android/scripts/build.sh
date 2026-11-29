@@ -65,7 +65,7 @@ fi
 
 task="assemble${variant^}"
 echo "==> $task (ABI: $abis, JAVA_HOME: $JAVA_HOME)"
-"$android_dir/gradlew" -p "$android_dir" ":app:$task" \
+bash "$android_dir/gradlew" -p "$android_dir" ":app:$task" \
   -Pchordial.abis="$abis" --console=plain
 
 apk="$android_dir/app/build/outputs/apk/$variant/app-$variant.apk"
