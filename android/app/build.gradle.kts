@@ -37,10 +37,10 @@ val appVersionCode: Int =
             .fold(0) { code, part -> code * 1000 + (part.toIntOrNull() ?: 0) }
 
 // 正式发布使用稳定密钥；未配置密钥的本地 release 复用 debug 签名，便于安装。
-val releaseKeystorePath = providers.environmentVariable("CHORDAL_KEYSTORE_PATH").orNull
-val releaseStorePassword = providers.environmentVariable("CHORDAL_KEYSTORE_PASSWORD").orNull
-val releaseKeyAlias = providers.environmentVariable("CHORDAL_KEY_ALIAS").orNull
-val releaseKeyPassword = providers.environmentVariable("CHORDAL_KEY_PASSWORD").orNull
+val releaseKeystorePath = providers.environmentVariable("CHORDIAL_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("CHORDIAL_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("CHORDIAL_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("CHORDIAL_KEY_PASSWORD").orNull
 val releaseSigningValues = listOf(
     releaseKeystorePath,
     releaseStorePassword,
@@ -48,8 +48,8 @@ val releaseSigningValues = listOf(
     releaseKeyPassword,
 )
 check(releaseSigningValues.all { it.isNullOrBlank() } || releaseSigningValues.all { !it.isNullOrBlank() }) {
-    "CHORDAL_KEYSTORE_PATH、CHORDAL_KEYSTORE_PASSWORD、CHORDAL_KEY_ALIAS、" +
-        "CHORDAL_KEY_PASSWORD 必须全部配置或全部留空"
+    "CHORDIAL_KEYSTORE_PATH、CHORDIAL_KEYSTORE_PASSWORD、CHORDIAL_KEY_ALIAS、" +
+        "CHORDIAL_KEY_PASSWORD 必须全部配置或全部留空"
 }
 
 /** SDK 位置：local.properties 优先，其次环境变量（与 AGP 的解析顺序一致）。 */
