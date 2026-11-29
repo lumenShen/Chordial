@@ -118,7 +118,7 @@ jobs:
           test -s "$keystore"
           echo "CHORDIAL_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
       - name: Build Android ARM64
-        run: ./android/scripts/build.sh release arm64-v8a
+        run: bash ./android/scripts/build.sh release arm64-v8a
       - name: Verify and stage APK
         shell: bash
         run: |
