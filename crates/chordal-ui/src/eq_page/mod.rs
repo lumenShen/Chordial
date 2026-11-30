@@ -17,9 +17,9 @@ use chordal_player::{
 use gpui::StatefulInteractiveElement;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Component, Context, Hsla, IntoElement, MouseButton,
-    MouseMoveEvent, PathBuilder, RenderOnce, SharedString, Window, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, px, size,
+    AnyElement, App, Bounds, BoxShadow, Context, Hsla, IntoElement, MouseButton, MouseMoveEvent,
+    PathBuilder, RenderOnce, SharedString, Window, canvas, div, fill, linear_color_stop,
+    linear_gradient, point, px, size,
 };
 
 use crate::app::ChordialApp;

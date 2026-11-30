@@ -128,7 +128,7 @@ impl ChordialApp {
             } else if app.immersive {
                 app.close_portrait(cx);
             }
-            window.focus(&app.focus_handle);
+            window.focus(&app.focus_handle, cx);
             cx.notify();
         }))
         .on_action(cx.listener(|app, _: &TogglePortrait, window, cx| {
@@ -136,7 +136,7 @@ impl ChordialApp {
                 app.close_portrait(cx);
             } else {
                 app.open_portrait(cx);
-                window.focus(&app.focus_handle);
+                window.focus(&app.focus_handle, cx);
             }
             cx.notify();
         }))
@@ -145,7 +145,7 @@ impl ChordialApp {
                 app.close_eq(cx);
             } else {
                 app.open_eq(cx);
-                window.focus(&app.focus_handle);
+                window.focus(&app.focus_handle, cx);
             }
             cx.notify();
         }))
@@ -417,6 +417,7 @@ impl ChordialApp {
                     .border_color(theme.border_strong)
                     .bg(theme.surface_alt)
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: theme.shadow,
                         offset: point(px(0.0), px(4.0)),
                         blur_radius: px(14.0),
@@ -703,6 +704,7 @@ impl ChordialApp {
                 .rounded_t(px(radius))
                 .overflow_hidden()
                 .shadow(vec![BoxShadow {
+                    inset: false,
                     color: gpui::black().opacity(0.35 * (1.0 - p)),
                     blur_radius: px(28.0),
                     spread_radius: px(0.0),

@@ -6,6 +6,7 @@ use super::*;
 use crate::eq::EqState;
 
 /// 曲线图的保留版本：覆盖所有会影响布局/绘制/命中框的输入。
+#[allow(dead_code)]
 fn eq_graph_version(eq: &EqState, pal: &EqPalette, width: f32, height: f32, compact: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -63,6 +64,7 @@ fn eq_graph_version(eq: &EqState, pal: &EqPalette, width: f32, height: f32, comp
 }
 
 /// 检视器版本：参数、选中、滚动、悬停与主题任一变化都重建。
+#[allow(dead_code)]
 fn eq_inspector_version(
     eq: &EqState,
     pal: &EqPalette,
@@ -462,6 +464,7 @@ impl ChordialApp {
                     .border_1()
                     .border_color(pal.border_strong)
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: pal.shadow,
                         offset: point(px(0.0), px(6.0)),
                         blur_radius: px(16.0),
@@ -480,18 +483,10 @@ impl ChordialApp {
         // 曲线、网格、刻度与节点只在设置/选中/几何/主题变化时重建。
         // 静态动画期间直接复用上一帧的 prepaint/paint，避免 260 点曲线与
         // 20 个节点的路径、文本和圆角几何每帧重新进入场景。
-        if std::env::var_os("CHORDIAL_NO_RETAINED").is_some() {
-            return card.into_any_element();
-        }
-        let version = eq_graph_version(&self.eq, pal, width, height, compact);
-        let mut refinement = gpui::StyleRefinement::default();
-        refinement = refinement.w_full().h(px(height)).flex_none();
-        let mut style = gpui::Style::default();
-        style.refine(&refinement);
-        gpui::Retained::new("eq-graph-retained", version, style, move |_window, _cx| {
-            card.into_any_element()
-        })
-        .into_any_element()
+        // gpui-pre has no equivalent retained-subtree primitive. Keep the
+        // graph correct and let the normal element tree handle prepaint/paint;
+        // the graph only rebuilds while the EQ page is visible.
+        card.into_any_element()
     }
 
     fn eq_legend_item(&self, pal: &EqPalette, label: &'static str, color: Hsla) -> AnyElement {
@@ -596,28 +591,8 @@ impl ChordialApp {
 
         // 检视器只在参数/选中/悬停/滚动/主题变化时重建。滚动底部信号链
         // 不会使它失效，避免两个独立面板互相拖慢。
-        if std::env::var_os("CHORDIAL_NO_RETAINED").is_some() {
-            return body.into_any_element();
-        }
-        let version = eq_inspector_version(
-            &self.eq,
-            pal,
-            main_h,
-            self.eq_inspector_scroll.offset(),
-            mouse,
-            self.smooth_scroll,
-        );
-        let mut refinement = gpui::StyleRefinement::default();
-        refinement = refinement.w(px(INSPECTOR_W)).h(px(main_h)).flex_none();
-        let mut style = gpui::Style::default();
-        style.refine(&refinement);
-        gpui::Retained::new(
-            "eq-inspector-retained",
-            version,
-            style,
-            move |_window, _cx| body.into_any_element(),
-        )
-        .into_any_element()
+        // See the graph above: no retained-subtree primitive in gpui-pre.
+        body.into_any_element()
     }
 
     /// 自定义频段的检视器主体。

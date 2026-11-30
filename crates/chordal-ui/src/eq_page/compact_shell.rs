@@ -32,7 +32,7 @@ impl ChordialApp {
                 cx.listener(|app, _: &crate::actions::ExitImmersive, window, cx| {
                     app.close_eq(cx);
                     cx.stop_propagation();
-                    window.focus(&app.focus_handle);
+                    window.focus(&app.focus_handle, cx);
                 }),
             )
             .absolute()

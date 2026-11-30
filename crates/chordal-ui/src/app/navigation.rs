@@ -173,7 +173,7 @@ impl ChordialApp {
         } else {
             self.exit_immersive(cx);
         }
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

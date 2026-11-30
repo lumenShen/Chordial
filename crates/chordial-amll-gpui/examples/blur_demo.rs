@@ -58,7 +58,7 @@ impl Render for DemoRoot {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    gpui::application().run(|cx: &mut App| {
         let clock: Arc<dyn PlaybackClock> = Arc::new(DemoClock {
             start: Instant::now(),
         });

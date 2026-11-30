@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/gpui"]
+exclude = ["vendor/gpui", "vendor/gpui-pre"]
 members = [
     "crates/chordal-cache",
     "crates/chordal-android",
@@ -26,7 +26,10 @@ chordal-netease = { path = "crates/chordal-netease" }
 chordal-player = { path = "crates/chordal-player" }
 chordial-amll-gpui = { path = "crates/chordial-amll-gpui" }
 
-gpui = "0.2.2"
+# gpui-kit 0.11 把 GPUI 预发布线（gpui-pre 0.3.14）作为引擎，同时提供
+# gpui-base 与 gpui-component。这里用 `gpui` 别名保持现有 `use gpui::...`
+# 不变，UI 组件通过 `gpui::{base, component}` 使用。
+gpui = { package = "gpui-kit", version = "0.11.0", default-features = false, features = ["component"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -82,5 +85,7 @@ opt-level = 1
 # “核心版本已满足”即通过。补丁位置见 vendor/blade-graphics/PATCHES.md。
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
-gpui = { path = "vendor/gpui" }
+# gpui-kit 0.11 锁定 gpui-pre 0.3.14；vendor/gpui-pre 保留原 gpui 0.2.2 的
+# 字形模糊、扫光、场景滤镜、平滑滚动等补丁，并补上 Android 平台。
+gpui-pre = { path = "vendor/gpui-pre" }
 blade-graphics = { path = "vendor/blade-graphics" }

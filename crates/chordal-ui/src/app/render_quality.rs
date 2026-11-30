@@ -101,6 +101,7 @@ impl ChordialApp {
             .border_1()
             .border_color(white.opacity(0.1))
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: gpui::black().opacity(0.35),
                 offset: point(px(0.0), px(16.0)),
                 blur_radius: px(40.0),

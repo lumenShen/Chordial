@@ -115,7 +115,7 @@ impl Render for ProbeRoot {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    gpui::application().run(|cx: &mut App| {
         let bounds = Bounds::new(gpui::point(px(0.), px(0.)), size(px(720.), px(520.)));
         cx.open_window(
             WindowOptions {

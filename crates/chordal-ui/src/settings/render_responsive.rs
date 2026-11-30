@@ -50,6 +50,7 @@ impl SettingsView {
                     .bg(theme.surface)
                     .overflow_hidden()
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: theme.shadow_strong,
                         offset: point(px(0.0), px(18.0)),
                         blur_radius: px(48.0),

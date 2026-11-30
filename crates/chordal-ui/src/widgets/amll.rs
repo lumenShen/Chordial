@@ -79,7 +79,7 @@ fn amll_slider_impl(
     playback: Option<PlaybackOptions>,
     on_change: impl FnMut(f32, &mut App) + 'static,
 ) -> AnyElement {
-    Component::new(AmllSlider {
+    (AmllSlider {
         value: value.clamp(0.0, 1.0),
         id,
         change_on_drag,
@@ -192,6 +192,7 @@ pub(super) fn notify_amll_slider_view(state: &AmllSliderState, cx: &mut App) {
     }
 }
 
+#[derive(gpui::IntoElement)]
 pub(super) struct AmllSlider {
     value: f32,
     id: &'static str,

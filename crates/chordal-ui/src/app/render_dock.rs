@@ -49,7 +49,7 @@ impl ChordialApp {
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |app, cx| {
                     app.open_lyrics_immersive(cx);
-                    window.focus(&app.focus_handle);
+                    window.focus(&app.focus_handle, cx);
                     cx.notify();
                 });
             }
@@ -349,6 +349,7 @@ impl ChordialApp {
             .border_1()
             .border_color(theme.glass_border)
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: theme.shadow_strong,
                 offset: point(px(0.0), px(12.0)),
                 blur_radius: px(32.0),

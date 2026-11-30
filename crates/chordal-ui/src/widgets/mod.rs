@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Component, Hsla, ImageSource, IntoElement, MouseButton,
+    AnyElement, App, Bounds, ClickEvent, Hsla, ImageSource, IntoElement, MouseButton,
     MouseMoveEvent, ObjectFit, Pixels, RenderImage, RenderOnce, SharedString, Window, canvas, div,
     img, point, px,
 };
@@ -53,9 +53,9 @@ where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let radius = (size * 0.23).clamp(5.0, 8.0);
-    // 外观留在内层：hover / active 伪类需要稳定 id。
-    let trigger = div()
-        .id(SharedString::from(format!("icon-btn-{id}")))
+    // 外观留在内层：hover / active 伪类需要稳定 id。交互、焦点与键盘
+    // 激活交给 gpui-base 的 Button，气泡仍负责长按/悬停提示与点击转发。
+    let trigger = gpui::base::Button::new(SharedString::from(format!("icon-btn-{id}")))
         .size(px(size))
         .rounded(px(radius))
         .flex()
@@ -98,9 +98,9 @@ where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let label = label.into();
-    let base = div()
-        // 稳定 ID：随机 ID 会在 hover/按下重绘时变化，导致 click 丢失。
-        .id(SharedString::from(format!("text-btn-{label}")))
+    // gpui-base Button 提供焦点、键盘激活、禁用与可访问性语义；外观仍由
+    // Studio Neutral 令牌决定，避免组件库默认皮肤覆盖现有视觉。
+    let base = gpui::base::Button::new(SharedString::from(format!("text-btn-{label}")))
         .h(px(height))
         .px(px(12.0))
         .rounded(px(6.0))
@@ -129,6 +129,7 @@ pub struct SliderColors {
     pub thumb: Hsla,
 }
 
+#[derive(gpui::IntoElement)]
 pub struct Slider {
     value: f32,
     colors: SliderColors,
@@ -146,7 +147,7 @@ pub fn slider(
     id: &'static str,
     on_change: impl FnMut(f32) + 'static,
 ) -> AnyElement {
-    Component::new(Slider {
+    (Slider {
         value: value.clamp(0.0, 1.0),
         colors,
         height: 16.0,
@@ -164,7 +165,7 @@ pub fn knob_slider(
     id: &'static str,
     on_change: impl FnMut(f32) + 'static,
 ) -> AnyElement {
-    Component::new(Slider {
+    (Slider {
         value: value.clamp(0.0, 1.0),
         colors,
         height: 24.0,
@@ -185,7 +186,7 @@ pub fn timeline_slider(
     id: &'static str,
     on_change: impl FnMut(f32) + 'static,
 ) -> AnyElement {
-    Component::new(TimelineSlider {
+    (TimelineSlider {
         value: value.clamp(0.0, 1.0),
         colors,
         ring,
@@ -195,6 +196,7 @@ pub fn timeline_slider(
     .into_any_element()
 }
 
+#[derive(gpui::IntoElement)]
 struct TimelineSlider {
     value: f32,
     colors: SliderColors,

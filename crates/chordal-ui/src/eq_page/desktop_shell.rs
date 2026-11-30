@@ -138,6 +138,7 @@ impl ChordialApp {
                 linear_color_stop(pal.bg_bottom, 1.0),
             ))
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: pal.shadow,
                 offset: point(px(0.0), px(26.0)),
                 blur_radius: px(70.0),
@@ -158,7 +159,7 @@ impl ChordialApp {
                 cx.listener(|app, _: &crate::actions::ExitImmersive, window, cx| {
                     app.close_eq(cx);
                     cx.stop_propagation();
-                    window.focus(&app.focus_handle);
+                    window.focus(&app.focus_handle, cx);
                 }),
             )
             .absolute()
@@ -1081,29 +1082,13 @@ impl ChordialApp {
             )
             .child(body);
 
-        if std::env::var_os("CHORDIAL_NO_RETAINED").is_some() {
-            return card.into_any_element();
-        }
-        let version = eq_chain_version(
-            &self.eq,
-            pal,
-            height,
-            self.eq_chain_scroll.offset(),
-            mouse,
-            self.smooth_scroll,
-        );
-        let mut refinement = gpui::StyleRefinement::default();
-        refinement = refinement.w_full().h(px(height)).flex_none();
-        let mut style = gpui::Style::default();
-        style.refine(&refinement);
-        gpui::Retained::new("eq-chain-retained", version, style, move |_window, _cx| {
-            card.into_any_element()
-        })
-        .into_any_element()
+        // gpui-pre has no retained-subtree primitive; render normally.
+        card.into_any_element()
     }
 }
 
 /// 信号链的保留版本：设置、选择、滚动、鼠标悬停、主题与高度任一变化都重建。
+#[allow(dead_code)]
 fn eq_chain_version(
     eq: &EqState,
     pal: &EqPalette,

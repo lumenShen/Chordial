@@ -753,7 +753,7 @@ impl ChordialApp {
                                     app.hide_drawer_now();
                                     app.exit_immersive(cx);
                                     app.open_artist_for_current(cx);
-                                    window.focus(&app.focus_handle);
+                                    window.focus(&app.focus_handle, cx);
                                     cx.notify();
                                 });
                             })
@@ -790,7 +790,7 @@ impl ChordialApp {
                 let _ = weak.update(cx, |app, cx| {
                     app.hide_drawer_now();
                     app.exit_immersive(cx);
-                    window.focus(&app.focus_handle);
+                    window.focus(&app.focus_handle, cx);
                     cx.notify();
                 });
             }),
@@ -955,6 +955,7 @@ impl ChordialApp {
             .rounded(px(20.0))
             .bg(theme.surface)
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: gpui::black().opacity(0.45),
                 offset: point(px(10.0), px(0.0)),
                 blur_radius: px(34.0),

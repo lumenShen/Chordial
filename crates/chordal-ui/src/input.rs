@@ -477,13 +477,6 @@ struct PrepaintState {
     caret: Option<PaintQuad>,
 }
 
-impl IntoElement for InputElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for InputElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -816,8 +809,8 @@ impl Render for InputView {
             }
         });
         el = el.on_action(
-            move |_: &crate::actions::Blur, window: &mut Window, _cx: &mut App| {
-                window.blur();
+            move |_: &crate::actions::Blur, window: &mut Window, cx: &mut App| {
+                window.blur(cx);
             },
         );
 
@@ -827,7 +820,7 @@ impl Render for InputView {
             MouseButton::Left,
             move |event: &gpui::MouseDownEvent, window, cx| {
                 let x = event.position.x;
-                window.focus(&down_state.read(cx).focus_handle.clone());
+                window.focus(&down_state.read(cx).focus_handle.clone(), cx);
                 down_state.update(cx, |s, cx| {
                     let offset = s.index_for_mouse_x(x);
                     s.move_to(offset, cx);
@@ -852,7 +845,7 @@ impl Render for InputView {
 /// 供宿主在窗口创建时聚焦输入框。
 pub fn focus_input(state: &Entity<InputState>, window: &mut Window, cx: &mut App) {
     let handle = state.read(cx).focus_handle.clone();
-    window.focus(&handle);
+    window.focus(&handle, cx);
 }
 
 #[cfg(test)]

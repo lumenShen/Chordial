@@ -1011,13 +1011,6 @@ struct LyricCanvas {
     inner: Rc<RefCell<Inner>>,
 }
 
-impl IntoElement for LyricCanvas {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for LyricCanvas {
     type RequestLayoutState = ();
     /// 本帧绘制结束后是否继续请求下一帧。
@@ -1114,6 +1107,7 @@ impl LyricCanvas {
                 let mask = ContentMask { bounds: bg_bounds };
                 window.with_content_mask(Some(mask), |window| {
                     let _ = window.paint_image(
+                        bg_bounds,
                         image_bounds,
                         Corners::default(),
                         image.clone(),

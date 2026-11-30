@@ -35,7 +35,7 @@ unicode-segmentation = { workspace = true }
 dirs = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-gpui = { workspace = true, features = ["android"] }
+gpui = { workspace = true }
 log = "0.4"
 
 # 崩溃兜底：Unix 安装致命信号处理，Windows 安装 unhandled exception filter。

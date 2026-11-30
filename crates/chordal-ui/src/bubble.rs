@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, Bounds, BoxShadow, ClickEvent, Component, Corner,
-    Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
-    Point, RenderOnce, SharedString, TextRun, Window, anchored, canvas, deferred, div, point, px,
+    Anchor, AnchoredPositionMode, AnyElement, App, Bounds, BoxShadow, ClickEvent, Entity, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point,
+    RenderOnce, SharedString, TextRun, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use crate::motion::{MotionSpring, PROGRESS_TOL, current_tuning};
@@ -179,6 +179,7 @@ fn after_delay(
         .detach();
 }
 
+#[derive(gpui::IntoElement)]
 struct Bubble {
     style: BubbleStyle,
     id: SharedString,
@@ -388,7 +389,7 @@ impl RenderOnce for Bubble {
                 deferred(
                     anchored()
                         .position(point(px(placement.left), px(placement.top)))
-                        .anchor(Corner::TopLeft)
+                        .anchor(Anchor::TopLeft)
                         .position_mode(AnchoredPositionMode::Window)
                         .snap_to_window_with_margin(px(4.0))
                         .child(bubble),
@@ -476,7 +477,7 @@ pub fn bubble_button<F>(
 where
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    Component::new(Bubble {
+    (Bubble {
         style,
         id: id.into(),
         label: label.into(),
@@ -541,6 +542,7 @@ fn render_bubble(
         .rounded(px(height * 0.5))
         .bg(style.bg)
         .shadow(vec![BoxShadow {
+            inset: false,
             color: style.shadow,
             offset: point(px(0.0), px(3.0)),
             blur_radius: px(10.0),

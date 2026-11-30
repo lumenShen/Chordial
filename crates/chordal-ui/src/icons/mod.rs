@@ -103,16 +103,16 @@ impl Default for IconMotion {
     }
 }
 
-type IconPathCache = HashMap<(u8, u32), Rc<Vec<Path<Pixels>>>>;
+type IconPathCache = HashMap<(u8, u32), Rc<Vec<Path>>>;
 
 thread_local! {
     /// 静止图标的已 tessellate 路径（局部坐标，原点 0,0）。
     /// 首次绘制时捕获，之后每帧只做平移 + 克隆，不再跑 lyon。
     static ICON_PATH_CACHE: RefCell<IconPathCache> = RefCell::new(HashMap::new());
-    static CAPTURE_PATHS: RefCell<Option<Vec<Path<Pixels>>>> = const { RefCell::new(None) };
+    static CAPTURE_PATHS: RefCell<Option<Vec<Path>>> = const { RefCell::new(None) };
 }
 
-fn emit_path(window: &mut Window, path: Path<Pixels>, color: Hsla) {
+fn emit_path(window: &mut Window, path: Path, color: Hsla) {
     let capturing = CAPTURE_PATHS.with(|capture| capture.borrow().is_some());
     if capturing {
         CAPTURE_PATHS.with(|capture| {

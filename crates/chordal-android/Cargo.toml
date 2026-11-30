@@ -12,6 +12,6 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 chordal-ui = { path = "../chordal-ui" }
-gpui = { path = "../../vendor/gpui", features = ["android"] }
+gpui = { workspace = true }
 jni = "0.22"
 log = "0.4"

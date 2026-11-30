@@ -342,7 +342,7 @@ impl ChordialApp {
                 .collect::<Vec<_>>()
         });
         // 同曲目列表：滚动偏移存 App 句柄，沉浸层卸载页面后仍能恢复。
-        results = results.track_scroll(self.collection_scroll.clone());
+        results = results.track_scroll(&self.collection_scroll);
         if self.smooth_scroll {
             results = results.smooth_scroll();
         }

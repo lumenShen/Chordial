@@ -255,7 +255,7 @@ impl ChordialApp {
             if self.smooth_scroll {
                 list = list.smooth_scroll();
             }
-            list.track_scroll(self.queue_scroll.clone())
+            list.track_scroll(&self.queue_scroll)
                 .flex_1()
                 .min_h_0()
                 .w(px(content_w))

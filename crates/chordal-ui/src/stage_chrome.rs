@@ -80,14 +80,6 @@ impl StageChromeGroup {
     }
 }
 
-impl IntoElement for StageChromeGroup {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for StageChromeGroup {
     type RequestLayoutState = ();
     type PrepaintState = ();

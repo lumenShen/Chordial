@@ -182,6 +182,7 @@ pub(super) fn eq_fraction_at(
 }
 
 /// 双极性滑杆（增益）：填充从 0 点向两侧展开，避免负增益看起来像「剩余量」。
+#[derive(gpui::IntoElement)]
 pub(super) struct BipolarSlider {
     value: f32,
     colors: SliderColors,
@@ -201,7 +202,7 @@ pub(super) fn eq_bipolar_slider(
     id: &'static str,
     on_change: impl FnMut(f32, &mut App) + 'static,
 ) -> AnyElement {
-    Component::new(BipolarSlider {
+    (BipolarSlider {
         value: value.clamp(0.0, 1.0),
         colors,
         tick,

@@ -12,9 +12,7 @@ use chordal_local::LocalSource;
 use chordal_netease::NeteaseSource;
 use chordal_player::Player;
 use gpui::AppContext as _;
-use gpui::{
-    App, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
+use gpui::{App, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 use crate::app::{ChordialApp, SourceBuilder};
 use crate::motion::MotionTuning;
@@ -154,7 +152,10 @@ pub(crate) fn run_app(android: bool) {
     // 上次退出时性能浮窗是开着的，就在主窗口建好后恢复。
     let startup_perf_overlay = cfg.perf_overlay && !android;
 
-    Application::new().run(move |cx: &mut App| {
+    gpui::application().run(move |cx: &mut App| {
+        // gpui-kit 的组件层需要自己的主题/全局状态；先初始化，再写入
+        // Chordial 的 Studio Neutral 全局主题，组件颜色仍由调用点覆盖。
+        gpui::init(cx);
         let startup_theme = theme::Theme::for_mode(cfg.appearance);
         // 沉浸式系统栏：图标深浅必须跟主题一致，否则浅色主题下状态栏
         // 图标会变成「白底白字」。

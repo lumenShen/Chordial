@@ -618,6 +618,7 @@ impl ChordialApp {
                         .size(px(cover_side))
                         .rounded(px(cover_radius))
                         .shadow(vec![BoxShadow {
+                            inset: false,
                             color: gpui::black().opacity(0.19),
                             offset: point(px(0.0), px(16.0 * cover_scale)),
                             blur_radius: px(19.2 * cover_scale),

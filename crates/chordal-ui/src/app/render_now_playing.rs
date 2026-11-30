@@ -96,6 +96,7 @@ impl ChordialApp {
             let wrapper = div()
                 .rounded(px(1.0))
                 .shadow(vec![BoxShadow {
+                    inset: false,
                     color: theme.shadow_strong,
                     offset: point(px(0.0), px(14.0)),
                     blur_radius: px(30.0),
@@ -110,7 +111,7 @@ impl ChordialApp {
                     .on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |app, cx| {
                             app.open_portrait(cx);
-                            window.focus(&app.focus_handle);
+                            window.focus(&app.focus_handle, cx);
                             cx.notify();
                         });
                     })
@@ -408,7 +409,7 @@ impl ChordialApp {
                     let _ = weak.update(cx, |app, cx| {
                         app.force_portrait = false;
                         app.enter_immersive(cx);
-                        window.focus(&app.focus_handle);
+                        window.focus(&app.focus_handle, cx);
                         cx.notify();
                     });
                 })

@@ -21,7 +21,7 @@ pub fn eq_knob_slider(
     id: &'static str,
     on_change: impl FnMut(f32, &mut App) + 'static,
 ) -> AnyElement {
-    Component::new(EqKnobSlider {
+    (EqKnobSlider {
         value: value.clamp(0.0, 1.0),
         colors,
         id,
@@ -30,6 +30,7 @@ pub fn eq_knob_slider(
     .into_any_element()
 }
 
+#[derive(gpui::IntoElement)]
 pub(super) struct EqKnobSlider {
     value: f32,
     colors: SliderColors,
@@ -120,7 +121,7 @@ pub fn vertical_slider(
     id: &'static str,
     on_change: impl FnMut(f32) + 'static,
 ) -> AnyElement {
-    Component::new(VSlider {
+    (VSlider {
         value: value.clamp(0.0, 1.0),
         id,
         on_change: Rc::new(RefCell::new(Box::new(on_change))),
@@ -128,6 +129,7 @@ pub fn vertical_slider(
     .into_any_element()
 }
 
+#[derive(gpui::IntoElement)]
 pub(super) struct VSlider {
     value: f32,
     id: &'static str,

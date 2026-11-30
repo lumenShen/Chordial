@@ -256,6 +256,7 @@ impl ChordialApp {
                     .border_1()
                     .border_color(theme.border)
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: gpui::black().opacity(0.42),
                         blur_radius: px(28.0),
                         spread_radius: px(0.0),
@@ -646,6 +647,7 @@ impl ChordialApp {
                     .border_1()
                     .border_color(theme.border)
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: theme.shadow_strong,
                         offset: point(px(0.0), px(12.0)),
                         blur_radius: px(30.0),
@@ -781,6 +783,7 @@ impl ChordialApp {
             .border_1()
             .border_color(theme.border)
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: gpui::black().opacity(0.32),
                 blur_radius: px(24.0),
                 spread_radius: px(0.0),

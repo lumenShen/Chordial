@@ -3094,6 +3094,7 @@ impl ChordialApp {
                     .border_1()
                     .border_color(theme.border)
                     .shadow(vec![BoxShadow {
+                        inset: false,
                         color: gpui::black().opacity(0.42),
                         blur_radius: px(28.0),
                         spread_radius: px(0.0),
@@ -3618,7 +3619,7 @@ impl ChordialApp {
                 .collect::<Vec<_>>()
         });
         // 滚动偏移存在 App 句柄里：沉浸层卸载歌单页后，回来仍停在原位置。
-        list = list.track_scroll(self.playlist_scroll.clone());
+        list = list.track_scroll(&self.playlist_scroll);
         if self.smooth_scroll {
             list = list.smooth_scroll();
         }

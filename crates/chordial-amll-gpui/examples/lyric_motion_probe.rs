@@ -52,7 +52,7 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2_000);
-    Application::new().run(move |cx: &mut App| {
+    gpui::application().run(move |cx: &mut App| {
         let clock: Arc<dyn PlaybackClock> = Arc::new(FixedClock { ms });
         let view = cx.new(|cx| {
             let mut view = LyricPlayerView::new(cx);

@@ -216,6 +216,7 @@ impl ChordialApp {
             .border_color(theme.border_strong)
             .bg(theme.surface)
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: theme.shadow_strong,
                 offset: point(px(0.0), px(12.0)),
                 blur_radius: px(36.0),

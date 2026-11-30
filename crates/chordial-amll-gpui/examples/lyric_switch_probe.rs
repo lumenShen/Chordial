@@ -69,7 +69,7 @@ impl Render for ProbeRoot {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    gpui::application().run(|cx: &mut App| {
         let clock: Arc<dyn PlaybackClock> = Arc::new(FixedClock);
         let bounds = Bounds::centered(None, gpui::size(px(900.0), px(600.0)), cx);
         let _ = cx.open_window(

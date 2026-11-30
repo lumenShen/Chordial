@@ -1,6 +1,7 @@
 //! widgets：media（由 widgets.rs 拆分，行为不变）。
 
 use super::*;
+use gpui::component::Sizable as _;
 
 pub fn cover_thumb(
     theme: &Theme,
@@ -105,41 +106,24 @@ pub fn empty_state(theme: &Theme, icon: AnyElement, title: &str, hint: &str) -> 
         .into_any_element()
 }
 
-/// 开/关开关（均衡器启用、频段启用）。点击时停止冒泡，避免卡片同时被选中。
+/// 开/关开关（均衡器启用、频段启用）。使用 gpui-component 的成熟
+/// Switch：焦点、键盘、可访问性与弹簧动画由组件库负责；颜色仍取
+/// Studio Neutral 的强调色。点击时停止冒泡，避免卡片同时被选中。
 pub fn switch(
     on: bool,
     accent: Hsla,
     id: impl Into<SharedString>,
     on_change: impl Fn(bool, &mut App) + 'static,
 ) -> AnyElement {
-    let knob = if on { 20.0 } else { 2.0 };
     let id: SharedString = id.into();
-    let element_id = SharedString::from(format!("switch-{}", id.as_ref()));
-    div()
-        .id(element_id)
-        .w(px(42.0))
-        .h(px(22.0))
-        .rounded(px(11.0))
-        .bg(if on {
-            accent
-        } else {
-            gpui::white().opacity(0.18)
-        })
-        .relative()
-        .cursor_pointer()
-        .on_click(move |_, _, cx| {
+    gpui::component::switch::Switch::new(SharedString::from(format!("switch-{id}")))
+        .large()
+        .checked(on)
+        .color(accent)
+        .on_change(move |next, _window, cx| {
             cx.stop_propagation();
-            on_change(!on, cx);
+            on_change(*next, cx);
             cx.refresh_windows();
         })
-        .child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(knob))
-                .size(px(18.0))
-                .rounded(px(9.0))
-                .bg(gpui::white()),
-        )
         .into_any_element()
 }
