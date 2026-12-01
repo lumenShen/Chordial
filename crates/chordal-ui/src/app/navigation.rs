@@ -23,19 +23,15 @@ fn source_mode_for_phone(is_phone: bool, page: PhonePage, has_track: bool) -> St
 
 impl ChordialApp {
     pub(super) fn enter_immersive(&mut self, cx: &mut Context<Self>) {
-        if self.immersive {
+        // 已稳定在沉浸层（非收起态）时不重复进入；收起中途允许打断并从当前
+        // 进度与速度无缝折返展开，避免卡片先弹回满屏或跳回 Dock 再重播。
+        if self.immersive && !self.motion.dock_collapsing {
             return;
         }
-        // 若上一次收起还没结束就再次进入，从当前画面位置接着展开，
-        // 避免卡片先弹回满屏或先跳回 Dock 再重播一遍。
         let now = Instant::now();
         let source_mode = self.source_stage_mode();
-        // 若上一次收起还在跑，继承它的位置与速度，避免连续进出时倒退再重播。
         let (p, velocity) = dock_enter_start(
-            self.motion.dock.as_ref().map(|s| {
-                let sample = s.sample(now);
-                (sample.value, sample.velocity)
-            }),
+            self.current_dock_motion_state(now),
             if source_mode == StageMode::PhonePlayer {
                 0.0
             } else {
@@ -48,7 +44,7 @@ impl ChordialApp {
         self.sheet_drag = None;
         // 顶部把手先展开成「拖动/ESC 退出」文案，5s 后回收成小白条。
         // 展示期本身是静态画面，不逐帧重绘；只定时唤醒一次接上淡出动画。
-        let hint_started = Instant::now();
+        let hint_started = now;
         self.immersive_hint_at = Some(hint_started);
         // 5s 静态保持期由上面的定时唤醒负责；弹簧起点放在保持期结束之后，
         // 因此保持期既不采样弹簧也不请求动画帧。
@@ -79,48 +75,39 @@ impl ChordialApp {
             });
         })
         .detach();
-        // Dock→全屏：第一帧就是（当前进度的）Dock 卡片，随后与共享封面/曲名
-        // 一起放大到满窗。
-        self.motion.dock = Some(current_tuning(cx).spring(
-            Duration::from_secs_f32(Self::DOCK_EXPAND_MS / 1000.0),
-            p,
-            0.0,
-            velocity,
-            now,
-            PROGRESS_TOL.0,
-            PROGRESS_TOL.1,
-        ));
+        // 展开弹簧推迟到目标布局实测就绪后再创建，避免测量冻结期间在后台
+        // 走表提前收敛导致整段展开动画丢失。
+        self.motion.dock = None;
         self.stage_transition = None;
-        self.motion.portrait_enter = Some(current_tuning(cx).spring(
-            Duration::from_millis(260),
-            0.0,
-            1.0,
-            0.0,
-            now,
-            PROGRESS_TOL.0,
-            PROGRESS_TOL.1,
-        ));
+        // 紧凑布局的显隐统一由外层卡片 `content_opacity` 驱动，不再叠加第二套
+        // `portrait_enter` 透明度弹簧。
+        self.motion.portrait_enter = None;
         self.portrait_toast = None;
         self.hide_drawer_now();
         self.stage_view = StageView::Lyrics;
         self.stage_view_menu_open = false;
+        self.motion.view_menu = None;
+        self.queue_clear_confirm = false;
         self.stage_chrome_hidden = false;
         self.stage_chrome_at = now;
         self.stage_last_input_at = now;
         self.stage_last_pointer = None;
         self.motion.chrome = None;
+        // 必须在采样 `request.cover_scale` 之前清空旧封面缩放补间，否则测量键
+        // 会记录旧缩放值而实际渲染按稳态缩放绘制，造成缓存键错配。
+        self.motion.cover = None;
         let target = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-        self.request_stage_to(target, source_mode, now, cx);
+        let dock_state = (p > 0.001 || velocity.abs() > 0.01).then_some((p, velocity));
+        self.request_stage_to_with_dock(target, source_mode, dock_state, now, cx);
         // AMLL：页面打开时所有 MediaButton 的 SVG 内容重新挂载 → pressed 回弹；
         // 上一首/下一首的双箭头同时播放一次合并入场动画。
-        self.ui_anim_enter = Some(Instant::now());
+        self.ui_anim_enter = Some(now);
         self.ui_anim_play = None;
         self.ui_anim_shuffle = None;
         self.ui_anim_repeat = None;
         self.ui_anim_volume = None;
         self.last_volume_input = self.player_status.volume;
         self.quality_dialog_open = false;
-        self.motion.cover = None;
         self.ensure_ui_anim_ticker(cx);
         // 沉浸层会接管 `lyric_view` 的样式与背景；先撤销手机壳的 Mesh
         // 背景标记，退出沉浸后下一帧才能重新套用手机播放页样式。
@@ -132,6 +119,9 @@ impl ChordialApp {
 
     /// 兼容旧入口：统一进入 AMLL 沉浸层；竖向窗口使用竖屏布局。
     pub(super) fn open_portrait(&mut self, cx: &mut Context<Self>) {
+        if self.immersive && !self.motion.dock_collapsing {
+            return;
+        }
         self.settings_open = false;
         self.login_open = false;
         self.eq_open = false;
@@ -145,6 +135,9 @@ impl ChordialApp {
     /// 主面板的歌词入口：宽屏沉浸层直接展示右侧歌词（关闭状态会被重置）；
     /// 竖屏窗口打开同一套播放页的全屏歌词，而不是停在看不到歌词的封面页。
     pub(super) fn open_lyrics_immersive(&mut self, cx: &mut Context<Self>) {
+        if self.immersive && !self.motion.dock_collapsing {
+            return;
+        }
         self.settings_open = false;
         self.login_open = false;
         self.eq_open = false;
@@ -165,7 +158,7 @@ impl ChordialApp {
         if self.quality_dialog_open {
             self.quality_dialog_open = false;
         } else if self.stage_view_menu_open {
-            self.stage_view_menu_open = false;
+            self.set_stage_view_menu_open(false, cx);
         } else if self.drawer_open {
             self.close_drawer(cx);
         } else if self.eq_open {
@@ -234,9 +227,20 @@ impl ChordialApp {
         now: Instant,
         cx: &mut Context<Self>,
     ) {
+        self.request_stage_to_with_dock(to_mode, fallback, None, now, cx);
+    }
+
+    pub(super) fn request_stage_to_with_dock(
+        &mut self,
+        to_mode: StageMode,
+        fallback: StageMode,
+        dock_state: Option<(f32, f32)>,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
         let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
         let safe_area = crate::responsive::SafeArea::current();
-        let (from_mode, from, velocity, cover_scale, created_at) =
+        let (mut from_mode, from, velocity, cover_scale, created_at) =
             if let Some(request) = self.stage_request.as_ref() {
                 (
                     request.from_mode,
@@ -288,19 +292,27 @@ impl ChordialApp {
                     });
                 (mode, geometry, StageGeometry::default(), cover_scale, now)
             };
+        // 收起中途被打断重新展开时，旧 `source_stage_transition.from_mode` 是沉浸态；
+        // 新路线挂在 Dock 展开通道上，起点模态需标回源端，确保 `dock_stage_active`
+        // 与共享文案过渡一致。
+        if dock_state.is_some() && !to_mode.is_source() {
+            from_mode = fallback;
+        }
         let content = self.capture_shared_stage_content();
         self.shared_stage_content = Some(content.clone());
-        let source_progress = (from_mode.is_source() || to_mode.is_source()).then(|| {
-            self.motion
-                .dock
-                .as_ref()
-                .map(|spring| {
-                    let sample = spring.sample(now);
-                    (sample.value, sample.velocity)
+        let source_progress = dock_state.or_else(|| {
+            (from_mode.is_source() || to_mode.is_source()).then(|| {
+                self.current_dock_motion_state(now).unwrap_or_else(|| {
+                    (self.immersive_dock_progress(now, self.viewport_height), 0.0)
                 })
-                .unwrap_or_else(|| (self.immersive_dock_progress(now, self.viewport_height), 0.0))
+            })
         });
+        if source_progress.is_some() {
+            // 测量期间挂起 dock 弹簧，待目标实测就绪后再以 `source_progress` 起跑。
+            self.motion.dock = None;
+        }
         self.motion.stage = None;
+        self.source_stage_transition = None;
         self.stage_request = Some(StageRequest {
             from_mode,
             from,
@@ -315,8 +327,16 @@ impl ChordialApp {
         self.ensure_ui_anim_ticker(cx);
     }
 
-    /// 视口变化时保留当前可见几何，并把在途过渡重新瞄向新布局。
-    pub(super) fn retarget_stage_for_viewport(&mut self, now: Instant, cx: &mut Context<Self>) {
+    /// 视口变化时保留当前可见几何，并把在途过渡重新瞄向新布局；
+    /// 即使处于静止态，只要跨过 `WideSplit ↔ Compact*` 断点，也主动起一条
+    /// FLIP 变形 + 内容过渡，避免窗口缩放时发生硬切。
+    pub(super) fn retarget_stage_for_viewport(
+        &mut self,
+        prev_width: f32,
+        prev_height: f32,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.stage_request.is_some()
             || self.source_stage_transition.is_some()
             || self
@@ -329,17 +349,43 @@ impl ChordialApp {
                 .dock
                 .as_ref()
                 .is_some_and(|spring| spring.active(now));
-        if !active {
+        let safe_area = crate::responsive::SafeArea::current();
+        let has_lyrics = self.lyric_view.read(cx).has_lyrics();
+        let old_layout = immersive_layout::LayoutContext {
+            width: prev_width.max(1.0),
+            height: prev_height.max(1.0),
+            safe_area,
+            force_portrait: self.force_portrait,
+            has_lyrics,
+        }
+        .resolve(self.stage_view);
+        let new_layout = immersive_layout::LayoutContext {
+            width: self.viewport_width.max(1.0),
+            height: self.viewport_height.max(1.0),
+            safe_area,
+            force_portrait: self.force_portrait,
+            has_lyrics,
+        }
+        .resolve(self.stage_view);
+        let layout_crossed = self.immersive
+            && !self.motion.dock_collapsing
+            && self.sheet_drag.is_none()
+            && !self.eq_open
+            && prev_width > 1.0
+            && prev_height > 1.0
+            && old_layout != new_layout;
+
+        if !active && !layout_crossed {
             return;
         }
 
-        let to_mode = if self.immersive {
-            self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height)
+        let to_mode = if self.immersive && !self.motion.dock_collapsing {
+            new_layout.stage_mode()
         } else {
             self.source_stage_mode()
         };
         let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
-        let safe_area = crate::responsive::SafeArea::current();
+        let idle_shift = 1.0 - self.stage_chrome_visibility(now);
         let (from_mode, from, velocity) = if let Some(request) = self.stage_request.as_ref() {
             (request.from_mode, request.from, request.velocity)
         } else if let Some(transition) = self.source_stage_transition {
@@ -351,6 +397,27 @@ impl ChordialApp {
             )
         } else if let Some(spring) = self.motion.stage.as_ref() {
             (spring.to_mode(), spring.sample(now), spring.velocity(now))
+        } else if layout_crossed {
+            let old_mode = old_layout.stage_mode();
+            let geometry = self
+                .stage_measurements
+                .cached_current(
+                    old_mode,
+                    prev_width,
+                    prev_height,
+                    safe_area,
+                    cover_scale,
+                    idle_shift,
+                )
+                .unwrap_or_else(|| {
+                    crate::layout_morph::immersive_geometry_in(
+                        old_mode,
+                        prev_width,
+                        prev_height,
+                        safe_area,
+                    )
+                });
+            (old_mode, geometry, StageGeometry::default())
         } else {
             let mode = self.source_stage_mode();
             let geometry = self
@@ -361,7 +428,7 @@ impl ChordialApp {
                     self.viewport_height,
                     safe_area,
                     cover_scale,
-                    1.0 - self.stage_chrome_visibility(now),
+                    idle_shift,
                 )
                 .unwrap_or_else(|| {
                     crate::layout_morph::immersive_geometry_in(
@@ -374,15 +441,28 @@ impl ChordialApp {
             (mode, geometry, StageGeometry::default())
         };
         let source_progress = (from_mode.is_source() || to_mode.is_source()).then(|| {
-            self.motion
-                .dock
-                .as_ref()
-                .map(|spring| {
-                    let sample = spring.sample(now);
-                    (sample.value, sample.velocity)
-                })
+            self.current_dock_motion_state(now)
                 .unwrap_or_else(|| (self.immersive_dock_progress(now, self.viewport_height), 0.0))
         });
+        if source_progress.is_some() {
+            self.motion.dock = None;
+        }
+        if layout_crossed && source_progress.is_none() {
+            // 跨断点变形时关闭旧选择器弹窗，避免菜单飘在错误锚点上。
+            self.set_stage_view_menu_open(false, cx);
+            if let Some(transition) = self.stage_transition.as_mut() {
+                transition.retarget(self.stage_view, new_layout, now);
+            } else {
+                self.stage_transition = Some(immersive_layout::StageViewTransition::new(
+                    self.stage_view,
+                    self.stage_view,
+                    old_layout,
+                    new_layout,
+                    current_tuning(cx),
+                    now,
+                ));
+            }
+        }
         let content = self.capture_shared_stage_content();
         self.shared_stage_content = Some(content.clone());
         self.motion.stage = None;
@@ -454,9 +534,8 @@ impl ChordialApp {
                 )
                 .filter(|geometry| geometry.is_valid())
                 .or_else(|| {
-                    (request.to_mode == StageMode::CompactPanel
-                        || now.saturating_duration_since(request.created_at)
-                            >= Duration::from_millis(120))
+                    (now.saturating_duration_since(request.created_at)
+                        >= Duration::from_millis(120))
                     .then(|| {
                         crate::layout_morph::immersive_geometry_in(
                             request.to_mode,
@@ -467,25 +546,41 @@ impl ChordialApp {
                     })
                 });
             if let Some(target) = target {
-                let touches_source = request.from_mode.is_source() || request.to_mode.is_source();
-                if touches_source {
-                    if let Some((p, velocity)) = source_progress
-                        && let Some(dock) = self.motion.dock.as_mut()
-                    {
-                        let target = dock.target();
-                        dock.retarget_from_with(p, target, velocity, now);
-                    }
-                    self.source_stage_transition = Some(SourceStageTransition {
-                        from_mode: request.from_mode,
-                        from: request.from,
-                        to: target,
-                    });
+                if let Some((p, velocity)) = source_progress {
+                    let end_p = if self.motion.dock_collapsing {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let duration_ms = if self.motion.dock_collapsing {
+                        Self::COLLAPSE_MS
+                    } else {
+                        Self::DOCK_EXPAND_MS
+                    };
+                    self.motion.dock = Some(current_tuning(cx).spring_critically_damped(
+                        Duration::from_secs_f32(duration_ms / 1000.0),
+                        p,
+                        end_p,
+                        velocity,
+                        now,
+                        PROGRESS_TOL.0,
+                        PROGRESS_TOL.1,
+                    ));
+                    self.source_stage_transition = Some(SourceStageTransition::new(
+                        request.from_mode,
+                        request.from,
+                        target,
+                        p,
+                        end_p,
+                    ));
                 } else {
-                    let spec = self
+                    let mut spec = self
                         .stage_transition
                         .as_ref()
                         .map(|transition| transition.spec())
-                        .unwrap_or_else(|| current_tuning(cx).spec(Duration::from_millis(240)));
+                        .unwrap_or_else(|| current_tuning(cx).spec(Duration::from_millis(280)));
+                    // 大幅布局位移采用临界阻尼，避免封面跨屏飞入时来回过冲晃眼。
+                    spec.zeta = spec.zeta.max(1.0);
                     self.motion.stage = Some(crate::motion::StageSpring::new_with_velocity(
                         request.from,
                         request.velocity,
@@ -651,7 +746,8 @@ impl ChordialApp {
 
         let now = Instant::now();
         let old_view = self.stage_view;
-        self.stage_view_menu_open = false;
+        self.set_stage_view_menu_open(false, cx);
+        self.queue_clear_confirm = false;
         if old_view == view {
             self.note_stage_interaction(cx);
             cx.notify();
@@ -1418,6 +1514,7 @@ impl ChordialApp {
         if self.immersive {
             let white = gpui::white();
             let style = immersive_lyric_style(
+                Theme::get(cx),
                 self.viewport_width,
                 self.viewport_height,
                 self.lyric_sweep_fade_em,
@@ -1502,7 +1599,7 @@ impl ChordialApp {
             let (width, height) = (self.viewport_width, self.viewport_height);
             let sweep = self.lyric_sweep_fade_em;
             let no_blur = self.no_blur;
-            let style = immersive_lyric_style(width, height, sweep);
+            let style = immersive_lyric_style(Theme::get(cx), width, height, sweep);
             let white = gpui::white();
             self.lyric_view.update(cx, |view, _| {
                 view.set_text_visible(true);
@@ -1539,7 +1636,7 @@ impl ChordialApp {
             let no_bg = self.no_bg;
             let no_blur = self.no_blur;
             let sweep = self.lyric_sweep_fade_em;
-            let style = immersive_lyric_style(width, height, sweep);
+            let style = immersive_lyric_style(Theme::get(cx), width, height, sweep);
             let white = gpui::white();
             self.lyric_view.update(cx, |view, _| {
                 view.set_text_visible(false);

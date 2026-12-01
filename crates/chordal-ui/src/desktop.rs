@@ -156,7 +156,22 @@ pub(crate) fn run_app(android: bool) {
         // gpui-kit 的组件层需要自己的主题/全局状态；先初始化，再写入
         // Chordial 的 Studio Neutral 全局主题，组件颜色仍由调用点覆盖。
         gpui::init(cx);
-        let startup_theme = theme::Theme::for_mode(cfg.appearance);
+        // gpui-pre 的 Windows LCD 次像素（ClearType）字形路径在部分 D3D11.1
+        // 设备 + 分数缩放下会丢弃大部分字形（中文界面几乎全白）。旧版 gpui
+        // 一直使用灰度 Alpha 光栅化，这里保持同一路径，保证文字完整可读。
+        #[cfg(target_os = "windows")]
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        let mut startup_theme = theme::Theme::for_mode(cfg.appearance);
+        startup_theme.apply_font_preferences(&cfg.fonts, &cx.text_system().all_font_names());
+        gpui::component::Theme::change(
+            if startup_theme.is_dark() {
+                gpui::component::ThemeMode::Dark
+            } else {
+                gpui::component::ThemeMode::Light
+            },
+            None,
+            cx,
+        );
         // 沉浸式系统栏：图标深浅必须跟主题一致，否则浅色主题下状态栏
         // 图标会变成「白底白字」。
         crate::set_system_bars_dark(startup_theme.is_dark());

@@ -12,7 +12,7 @@ use chordal_local::LocalSourceConfig;
 use chordal_netease::NeteaseConfig;
 
 use crate::eq::{EqRecipe, SavedEqPreset};
-use crate::theme::Appearance;
+use crate::theme::{Appearance, FontPreferences};
 
 pub const SOURCE_TYPE_LOCAL: &str = "local";
 pub const SOURCE_TYPE_NETEASE: &str = "netease";
@@ -184,6 +184,10 @@ pub struct AppConfig {
     /// 界面明暗；缺省浅色。
     #[serde(default)]
     pub appearance: Appearance,
+    /// 字体偏好：用户选择优先；缺失时使用程序默认字体，程序默认缺失
+    /// 再由 GPUI 回退到平台系统 UI 字体。
+    #[serde(default, skip_serializing_if = "FontPreferences::is_empty")]
+    pub fonts: FontPreferences,
     /// 对象缓存目录。
     #[serde(default = "default_cache_dir")]
     pub cache_dir: PathBuf,
@@ -464,6 +468,7 @@ impl Default for AppConfig {
             player_device: None,
             search_timeout_ms: 6_000,
             appearance: Appearance::Light,
+            fonts: FontPreferences::default(),
             cache_dir: default_cache_dir(),
             cache_limit_bytes: default_cache_limit(),
             audio_cache_test_mode: false,

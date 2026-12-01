@@ -201,7 +201,7 @@ impl ChordialApp {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(28.0))
+            .pt(px(14.0))
             .child(
                 div()
                     .text_size(px(19.0))

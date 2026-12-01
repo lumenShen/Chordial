@@ -51,10 +51,7 @@ impl MeasureStyle {
                 title_weight: 500.0,
                 artist_weight: 400.0,
             },
-            StageMode::PhonePlayer
-            | StageMode::CompactArt
-            | StageMode::CompactPanel
-            | StageMode::WideSplit => {
+            StageMode::PhonePlayer | StageMode::CompactArt | StageMode::WideSplit => {
                 let size = (height * 0.02).max(16.0);
                 Self {
                     radius: 1.0,
@@ -65,7 +62,7 @@ impl MeasureStyle {
                     artist_weight: 400.0,
                 }
             }
-            StageMode::CompactQueue => Self {
+            StageMode::CompactQueue | StageMode::CompactPanel => Self {
                 radius: QUEUE_COVER_RADIUS,
                 title_size: 16.0,
                 artist_size: 11.0,
@@ -196,21 +193,44 @@ pub(super) struct StageRequest {
 }
 
 /// 源端 ↔ 沉浸端的几何路线。进度只读 `motion.dock`，不再另起 StageSpring。
+///
+/// 记录起止进度 `[start_p, end_p]`，打断中途反向时从当前可见几何无缝插值到
+/// 新目标，不会因为假设起点必须是 `0.0` 或 `1.0` 而跳变。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SourceStageTransition {
     pub from_mode: StageMode,
     pub from: StageGeometry,
     pub to: StageGeometry,
+    pub start_p: f32,
+    pub end_p: f32,
 }
 
 impl SourceStageTransition {
+    pub fn new(
+        from_mode: StageMode,
+        from: StageGeometry,
+        to: StageGeometry,
+        start_p: f32,
+        end_p: f32,
+    ) -> Self {
+        Self {
+            from_mode,
+            from,
+            to,
+            start_p: start_p.clamp(0.0, 1.0),
+            end_p: end_p.clamp(0.0, 1.0),
+        }
+    }
+
     pub fn geometry(self, dock_progress: f32) -> StageGeometry {
         let p = dock_progress.clamp(0.0, 1.0);
-        if self.from_mode.is_source() {
-            self.from.lerp(self.to, 1.0 - p)
+        let span = self.end_p - self.start_p;
+        let t = if span.abs() < 1e-4 {
+            1.0
         } else {
-            self.from.lerp(self.to, p)
-        }
+            ((p - self.start_p) / span).clamp(0.0, 1.0)
+        };
+        self.from.lerp(self.to, t)
     }
 }
 
@@ -447,11 +467,7 @@ mod tests {
     fn source_transition_uses_one_dock_progress_for_both_directions() {
         let source = crate::layout_morph::immersive_geometry(StageMode::Dock, 1200.0, 800.0);
         let target = crate::layout_morph::immersive_geometry(StageMode::WideSplit, 1200.0, 800.0);
-        let enter = SourceStageTransition {
-            from_mode: StageMode::Dock,
-            from: source,
-            to: target,
-        };
+        let enter = SourceStageTransition::new(StageMode::Dock, source, target, 1.0, 0.0);
         fn assert_close(actual: StageGeometry, expected: StageGeometry) {
             let values = [
                 actual.cover.x,
@@ -487,14 +503,18 @@ mod tests {
         assert_close(enter.geometry(0.0), target);
         assert_close(enter.geometry(0.5), source.lerp(target, 0.5));
 
-        let exit = SourceStageTransition {
-            from_mode: StageMode::WideSplit,
-            from: target,
-            to: source,
-        };
+        let exit = SourceStageTransition::new(StageMode::WideSplit, target, source, 0.0, 1.0);
         assert_close(exit.geometry(0.0), target);
         assert_close(exit.geometry(1.0), source);
         assert_close(exit.geometry(0.5), source.lerp(target, 0.5));
+
+        // 收起中途在 p = 0.45 被重新进入打断：新路线在 p = 0.45 必须精确
+        // 落在当前可见几何上，不能跳变。
+        let mid = exit.geometry(0.45);
+        let reenter = SourceStageTransition::new(StageMode::Dock, mid, target, 0.45, 0.0);
+        assert_close(reenter.geometry(0.45), mid);
+        assert_close(reenter.geometry(0.0), target);
+        assert_close(reenter.geometry(0.225), mid.lerp(target, 0.5));
     }
 
     #[test]

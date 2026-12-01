@@ -407,8 +407,7 @@ impl ChordialApp {
                 .child("沉浸")
                 .on_click(move |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.force_portrait = false;
-                        app.enter_immersive(cx);
+                        app.open_lyrics_immersive(cx);
                         window.focus(&app.focus_handle, cx);
                         cx.notify();
                     });

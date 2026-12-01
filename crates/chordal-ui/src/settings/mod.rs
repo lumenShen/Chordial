@@ -104,11 +104,31 @@ pub struct SettingsRuntime {
     pub backend: String,
 }
 
+/// 字体角色：界面正文与等宽数值分别选择，互不影响。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontRole {
+    Ui,
+    Mono,
+}
+
+impl FontRole {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::Mono => "mono",
+        }
+    }
+}
+
 /// 设置面板向宿主发出的动作。
 #[derive(Debug, Clone)]
 pub enum SettingsAction {
     Close,
     SetAppearance(Appearance),
+    /// 用户选择的界面字体；`None` = 自动（程序默认 → 系统 UI 字体）。
+    SetUiFont(Option<String>),
+    /// 用户选择的等宽字体；`None` = 自动。
+    SetMonoFont(Option<String>),
     SetSourcePreference(SourcePreference),
     SetSmoothScroll(bool),
     /// 一次更新五路独立监听频段。
@@ -192,6 +212,19 @@ pub struct SettingsView {
 
     // ---- 配置快照 ----
     appearance: Appearance,
+    /// 用户字体偏好；`None` = 自动。
+    ui_font: Option<String>,
+    mono_font: Option<String>,
+    /// 系统已安装字体（构造时枚举一次），用于选择器与可用性判断。
+    installed_fonts: Vec<String>,
+    /// 当前展开的字体选择器。
+    font_picker: Option<FontRole>,
+    /// 字体筛选输入框（实时过滤，不落盘）。
+    font_filter: String,
+    font_filter_state: Entity<InputState>,
+    font_filter_view: Entity<InputView>,
+    /// 字体列表的滚动状态；每次打开选择器/修改筛选时重置到顶部。
+    font_scroll: gpui::ScrollHandle,
     source_preference: SourcePreference,
     smooth_scroll: bool,
     audio_band_ranges: AudioBandRanges,

@@ -178,12 +178,16 @@ impl SettingsView {
             Some("主题即刻切换；两套配色共用同一套布局与字号。"),
             vec![group(
                 theme,
-                vec![setting_row(
-                    theme,
-                    "主题",
-                    Some("浅色纸面 / 深色炭黑".into()),
-                    theme_choice,
-                )],
+                vec![
+                    setting_row(
+                        theme,
+                        "主题",
+                        Some("浅色纸面 / 深色炭黑".into()),
+                        theme_choice,
+                    ),
+                    self.font_setting(theme, weak, FontRole::Ui),
+                    self.font_setting(theme, weak, FontRole::Mono),
+                ],
             )],
         )
         .child(section(
@@ -260,6 +264,234 @@ impl SettingsView {
                 )],
             )],
         ))
+        .into_any_element()
+    }
+
+    /// 字体设置行：显示当前选择，展开后列出系统已安装字体。
+    ///
+    /// 解析优先级由宿主与 GPUI 共同保证：用户选择 → 程序默认 → 系统 UI
+    /// 字体；选择器里只负责把用户的显式选择写回配置。
+    fn font_setting(
+        &self,
+        theme: &Theme,
+        weak: &gpui::WeakEntity<Self>,
+        role: FontRole,
+    ) -> AnyElement {
+        let (title, hint_text) = match role {
+            FontRole::Ui => (
+                "界面字体",
+                "界面所有文字（含歌词、输入框）。用户选择优先；未安装时回退到程序默认字体，再回退到系统 UI 字体。",
+            ),
+            FontRole::Mono => (
+                "等宽字体",
+                "均衡器与数值排版使用。用户选择优先；未安装时回退到程序默认等宽字体，再回退到系统 UI 字体。",
+            ),
+        };
+        let current = match role {
+            FontRole::Ui => self.ui_font.as_deref(),
+            FontRole::Mono => self.mono_font.as_deref(),
+        };
+        let label = match current {
+            Some(name) => SharedString::from(name.to_string()),
+            None => SharedString::from(auto_font_label(role, &self.installed_fonts)),
+        };
+        let open = self.font_picker == Some(role);
+        let weak_trigger = weak.clone();
+        let trigger = div()
+            .id(SharedString::from(format!(
+                "settings-font-trigger-{}",
+                role.id()
+            )))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(if open { theme.border_strong } else { theme.border })
+            .bg(theme.elevated)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.hover))
+            .child(
+                div()
+                    .max_w(px(210.0))
+                    .overflow_hidden()
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .child(label),
+            )
+            .child(icons::icon(Icon::ChevronDown, 11.0, theme.text_dim))
+            .on_click(move |_, _, cx| {
+                let _ = weak_trigger.update(cx, |view, cx| {
+                    view.font_picker = if view.font_picker == Some(role) {
+                        None
+                    } else {
+                        view.font_scroll = gpui::ScrollHandle::new();
+                        Some(role)
+                    };
+                    cx.notify();
+                });
+            });
+
+        let mut column = div().w_full().flex().flex_col();
+        column = column.child(setting_row(
+            theme,
+            title,
+            Some(hint_text.into()),
+            trigger.into_any_element(),
+        ));
+        if open {
+            column = column.child(self.font_picker_list(theme, weak, role));
+        }
+        column.into_any_element()
+    }
+
+    fn font_picker_list(
+        &self,
+        theme: &Theme,
+        weak: &gpui::WeakEntity<Self>,
+        role: FontRole,
+    ) -> AnyElement {
+        let needle = self.font_filter.trim().to_lowercase();
+        let matches: Vec<&String> = self
+            .installed_fonts
+            .iter()
+            .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
+            .collect();
+        let filtered_empty = !needle.is_empty() && matches.is_empty();
+
+        let mut list = div()
+            .id(SharedString::from(format!(
+                "settings-font-list-{}",
+                role.id()
+            )))
+            .w_full()
+            // 固定高度才能形成滚动视口；同时用 track_scroll 把滚动状态
+            // 绑定到设置页，滚轮/滚动条才能作用于这个内嵌列表。
+            .h(px(220.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.font_scroll)
+            .px(px(2.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0));
+        list = list.child(self.font_item(theme, weak, role, None, "自动", true));
+        for name in matches {
+            list = list.child(self.font_item(
+                theme,
+                weak,
+                role,
+                Some(name.clone()),
+                name.as_str(),
+                false,
+            ));
+        }
+        if filtered_empty {
+            list = list.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(14.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text_faint)
+                    .child("没有匹配的字体"),
+            );
+        }
+
+        div()
+            .w_full()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.elevated)
+            .p(px(5.0))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .px(px(1.0))
+                    .child(self.font_filter_view.clone()),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn font_item(
+        &self,
+        theme: &Theme,
+        weak: &gpui::WeakEntity<Self>,
+        role: FontRole,
+        value: Option<String>,
+        label: &str,
+        auto: bool,
+    ) -> AnyElement {
+        let current = match role {
+            FontRole::Ui => self.ui_font.as_deref(),
+            FontRole::Mono => self.mono_font.as_deref(),
+        };
+        let active = if auto {
+            current.is_none()
+        } else {
+            current.is_some_and(|name| name == label)
+        };
+        let weak = weak.clone();
+        let value_for_click = value.clone();
+        let mut item = div()
+            .id(SharedString::from(format!(
+                "settings-font-{}-{label}",
+                role.id()
+            )))
+            .h(px(30.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.hover))
+            .when(active, |d| d.bg(theme.hover))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(12.0))
+                    .text_color(if active { theme.text } else { theme.text_dim })
+                    .child(SharedString::from(label.to_string())),
+            );
+        if !auto {
+            // 用该字体本身渲染一小段示例，方便直观比较。
+            item = item.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_faint)
+                    .font_family(SharedString::from(label.to_string()))
+                    .child("永 Aa 123"),
+            );
+        }
+        if active {
+            item = item.child(icons::icon(Icon::Check, 12.0, theme.accent));
+        }
+        item.on_click(move |_, window, cx| {
+            let action = match role {
+                FontRole::Ui => SettingsAction::SetUiFont(value_for_click.clone()),
+                FontRole::Mono => SettingsAction::SetMonoFont(value_for_click.clone()),
+            };
+            let _ = weak.update(cx, |view, cx| {
+                match role {
+                    FontRole::Ui => view.ui_font = value_for_click.clone(),
+                    FontRole::Mono => view.mono_font = value_for_click.clone(),
+                }
+                view.font_picker = None;
+                view.font_filter.clear();
+                view.font_filter_state
+                    .update(cx, |state, cx| state.set_content("", cx));
+                view.emit(action, window, cx);
+                cx.notify();
+            });
+        })
         .into_any_element()
     }
 
@@ -497,5 +729,19 @@ impl SettingsView {
             )],
         ))
         .into_any_element()
+    }
+}
+
+/// “自动”选项的显示文案：程序默认字体已安装时直接展示，否则提示将回退
+/// 到平台系统 UI 字体（渲染层由 GPUI 的字体回退栈完成）。
+fn auto_font_label(role: FontRole, installed: &[String]) -> String {
+    let default = match role {
+        FontRole::Ui => crate::theme::DEFAULT_UI_FONT,
+        FontRole::Mono => crate::theme::DEFAULT_MONO_FONT,
+    };
+    if crate::theme::font_installed(installed, default) {
+        format!("自动 · {default}")
+    } else {
+        "自动 · 系统 UI 字体".to_string()
     }
 }

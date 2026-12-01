@@ -7,13 +7,12 @@ use super::*;
 impl ChordialApp {
     pub(super) fn render_immersive(
         &mut self,
+        now: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let bounds = window.bounds();
-        let width = f32::from(bounds.size.width);
-        let height = f32::from(bounds.size.height);
-        let now = Instant::now();
+        let width = self.viewport_width.max(1.0);
+        let height = self.viewport_height.max(1.0);
         let safe_area = crate::responsive::SafeArea::current();
         self.sync_progress_clock();
         self.refresh_shared_stage_content(now);
@@ -21,28 +20,69 @@ impl ChordialApp {
         // Dock→全屏共享布局：p = 1 时页面完全贴在 Dock 上，p = 0 时满窗。
         // 根容器保持满窗（输入命中区），真正缩放的是这张卡片。
         let p = self.immersive_dock_progress(now, height);
+        let source_mode = self.source_stage_mode();
+        let phone_player_source = source_mode == StageMode::PhonePlayer;
         let full = StageRect {
             x: 0.0,
             y: 0.0,
             w: width,
             h: height,
         };
-        let card = full.lerp(self.current_dock_rect(), p);
+        let card = if phone_player_source {
+            if self.sheet_drag.is_some() {
+                // 手机播放页本身全屏：下拉关闭时整页 1:1 向下滑出，露出底下的播放页。
+                StageRect {
+                    x: 0.0,
+                    y: p * height,
+                    w: width,
+                    h: height,
+                }
+            } else {
+                full
+            }
+        } else {
+            full.lerp(self.current_dock_rect(), p)
+        };
         let card_w = card.w.max(1.0);
         let card_h = card.h.max(1.0);
         // 显隐通道全部走 smoothstep：两端斜率为 0，控件不会在行程起止帧
         // 突然出现/消失。区间比原来更长，展开/收起时各处细节是「渐渐长出来」
         // 而不是「最后一帧凭空冒出来」。共享封面/曲名不参与淡入，由舞台接管。
-        let content_opacity = ramp(p, 1.0, 0.52);
+        let content_opacity = if phone_player_source {
+            if self.sheet_drag.is_some() {
+                ramp(p, 1.0, 0.25)
+            } else {
+                ramp(p, 0.85, 0.0)
+            }
+        } else {
+            ramp(p, 1.0, 0.52)
+        };
         // 主面板自带的 Dock 更早淡出：真实 Dock 就在卡片背后，晚淡出会
         // 看到两层图标叠加（黑边/重影）。
-        let dock_opacity = ramp(p, 0.0, 0.38);
+        let dock_opacity = if phone_player_source {
+            0.0
+        } else {
+            ramp(p, 0.0, 0.38)
+        };
         // 靠近 Dock 时把卡片配色过渡回 Dock 的玻璃底与主题文字。这样
         // p = 1 的卡片与真实 Dock 视觉一致，退出/进入都不会闪一下明暗。
+        // 手机播放页本身是暗色全屏页，不能混入桌面浅色 Dock 玻璃底。
         let theme = Theme::get(cx).clone();
-        let dock_blend = ramp(p, 0.72, 1.0);
+        let dock_blend = if phone_player_source {
+            0.0
+        } else {
+            ramp(p, 0.72, 1.0)
+        };
         // 收口时换成 Dock 的圆角，否则卡片盖在 Dock 上会在四角露出两层边。
-        let card_radius = 18.0 + (22.0 - 18.0) * dock_blend;
+        let card_radius = if phone_player_source {
+            if self.sheet_drag.is_some() {
+                18.0 * ramp(p, 0.0, 0.12)
+            } else {
+                0.0
+            }
+        } else {
+            18.0 + (22.0 - 18.0) * dock_blend
+        };
         let clear_black = gpui::Hsla {
             a: 0.0,
             ..gpui::black()
@@ -53,25 +93,30 @@ impl ChordialApp {
         } else {
             theme.text_dim
         };
-        // 卡片自身必须保持不透明，否则会透出下方真实 Dock 的文字/图标。
-        let card_bg = overlay_color(theme.bg, mix_color(gpui::black(), dock_glass, dock_blend));
+        // 卡片自身必须保持不透明，否则会透出下方真实 Dock 的文字/图标；
+        // 但手机播放页非拖拽退出走平滑交叉淡出，卡片透明度随 content_opacity 收敛。
+        let card_bg = if phone_player_source {
+            gpui::black().opacity(content_opacity)
+        } else {
+            overlay_color(theme.bg, mix_color(gpui::black(), dock_glass, dock_blend))
+        };
         let card_border = mix_color(clear_black, theme.glass_border, dock_blend);
         let title_color = mix_color(gpui::white().opacity(0.9), dock_title, dock_blend);
         let artist_color = mix_color(gpui::white().opacity(0.45), theme.text_faint, dock_blend);
 
-        // 背景铺满卡片；光栅分辨率 = 卡片区域 ÷ 设置里的除数。
+        // 背景原点跟随卡片，但光栅尺寸固定为整窗视口，由外层卡片裁剪：
+        // 避免动画每帧改变背景 viewport 导致 BackgroundController 递增
+        // state_revision 并丢弃所有 worker 帧（否则动画全程只能画 #111111 灰底，
+        // 停稳后才突然闪出 Mesh 背景）。
         let bg_scale = self.background_render_scale();
         self.lyric_view.update(cx, |view, _| {
-            // 背景按窗口绝对坐标绘制，必须带上卡片原点；否则卡片下移时
-            // 背景会被祖先裁掉一截，底部露出卡片的黑色底，形成“黑边”。
             view.set_background_bounds(Some(Bounds::new(
                 point(px(card.x), px(card.y)),
-                size(px(card_w), px(card_h)),
+                size(px(width), px(height)),
             )));
             view.set_background_render_scale(bg_scale);
         });
 
-        let source_mode = self.source_stage_mode();
         let dock_stage_active = self.source_stage_transition.is_some()
             || self.stage_request.as_ref().is_some_and(|request| {
                 request.from_mode.is_source() || request.to_mode.is_source()
@@ -86,9 +131,9 @@ impl ChordialApp {
         // 也让隐藏测量得到与静态页面逐像素一致的目标。
         let split_layout = self.stage_split_active(cx, width, height);
         let page = if split_layout {
-            self.render_immersive_wide(width, height, dock_shared, dock_opacity, window, cx)
+            self.render_immersive_wide(now, width, height, dock_shared, dock_opacity, window, cx)
         } else {
-            self.render_immersive_compact(width, height, dock_shared, dock_opacity, window, cx)
+            self.render_immersive_compact(now, width, height, dock_shared, dock_opacity, window, cx)
         };
 
         let mut card_el = div()
@@ -97,16 +142,13 @@ impl ChordialApp {
             .left(px(card.x))
             .top(px(card.y))
             .w(px(card_w))
-            .h(px(card_h));
-        // 满屏时不要圆角/边框/底色，避免在窗口边缘留下黑边或裁切；
-        // 只有在 Dock↔全屏过渡期间卡片才需要这些装饰。
+            .h(px(card_h))
+            .overflow_hidden();
+        // 满屏时不要圆角/底色，避免在窗口边缘留下黑边或裁切；
+        // 描边放到独立覆盖层里，避免 `.border_1()` 让子页面 padding-box 偏移 1px
+        // 导致首帧实测坐标与稳态错位。
         if p > 0.0001 {
-            card_el = card_el
-                .overflow_hidden()
-                .rounded(px(card_radius))
-                .border_1()
-                .border_color(card_border)
-                .bg(card_bg);
+            card_el = card_el.rounded(px(card_radius)).bg(card_bg);
         }
         card_el = card_el.child(
             div()
@@ -115,6 +157,16 @@ impl ChordialApp {
                 .opacity(content_opacity)
                 .child(page),
         );
+        if p > 0.0001 && dock_blend > 0.001 {
+            card_el = card_el.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(card_radius))
+                    .border_1()
+                    .border_color(card_border),
+            );
+        }
 
         // 共享舞台使用窗口坐标，不随卡片裁剪或位移，首尾直接交给真实布局。
         let shared_geometry = if let Some(request) = self.stage_request.as_ref() {
@@ -134,21 +186,25 @@ impl ChordialApp {
             // 共享封面会飞向旧坐标；没有同尺寸测量时用纯几何公式兜底。
             let cover_scale = self.cover_scale_now(now).clamp(0.5, 1.1);
             let idle_shift = 1.0 - self.stage_chrome_visibility(now);
-            let target = if self.motion.dock_collapsing {
-                let mode = source_mode;
-                self.stage_measurements
-                    .cached_current(mode, width, height, safe_area, cover_scale, idle_shift)
-                    .unwrap_or_else(|| {
-                        crate::layout_morph::immersive_geometry_in(mode, width, height, safe_area)
-                    })
-            } else {
-                let mode = self.immersive_stage_mode(cx, width, height);
-                self.stage_measurements
-                    .cached_current(mode, width, height, safe_area, cover_scale, idle_shift)
-                    .unwrap_or_else(|| {
-                        crate::layout_morph::immersive_geometry_in(mode, width, height, safe_area)
-                    })
-            };
+            let immersive_mode = self.immersive_stage_mode(cx, width, height);
+            let immersive_geo = self
+                .stage_measurements
+                .cached_current(
+                    immersive_mode,
+                    width,
+                    height,
+                    safe_area,
+                    cover_scale,
+                    idle_shift,
+                )
+                .unwrap_or_else(|| {
+                    crate::layout_morph::immersive_geometry_in(
+                        immersive_mode,
+                        width,
+                        height,
+                        safe_area,
+                    )
+                });
             let dock = self
                 .stage_measurements
                 .cached_current(
@@ -167,13 +223,7 @@ impl ChordialApp {
                         safe_area,
                     )
                 });
-            Some(
-                if self.sheet_drag.is_some() || self.motion.dock_collapsing {
-                    target.lerp(dock, p)
-                } else {
-                    target
-                },
-            )
+            Some(immersive_geo.lerp(dock, p))
         } else {
             None
         }
@@ -187,10 +237,12 @@ impl ChordialApp {
         let menu_bottom = (height - bottom_rect.y + 8.0).max(0.0);
 
         // 指针移动/按下都会重置闲置计时；只在真正从隐藏恢复时 notify。
+        // `.occlude()` 截断整窗命中，避免展开/收起期间点击卡片外区域穿透到主面板。
         let mut root = div()
             .id("immersive-root")
             .size_full()
             .relative()
+            .occlude()
             .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
                 app.note_stage_pointer(
                     f32::from(event.position.x),
@@ -226,14 +278,13 @@ impl ChordialApp {
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|app, _: &MouseDownEvent, _, cx| {
-                            app.stage_view_menu_open = false;
-                            cx.notify();
+                            app.set_stage_view_menu_open(false, cx);
                         }),
                     ),
             );
         }
         root = root
-            .child(self.render_stage_view_menu(menu_right, menu_bottom, cx))
+            .child(self.render_stage_view_menu(now, menu_right, menu_bottom, cx))
             .children(Self::resize_handles());
 
         // 拖拽期间卡片会缩小、把手不再跟随指针；用一张满窗捕获层接管
@@ -285,7 +336,7 @@ impl ChordialApp {
     /// `occlude` 会截断命中链，沉浸根节点上的 `on_mouse_move` / `on_mouse_down`
     /// 收不到行内事件；闲置计时与控件唤出必须在这里补上，否则在控件上移动或
     /// 点击不会刷新 5s 闲置窗口，控件可能在操作中途淡出。
-    fn stage_row_interaction(row: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn stage_row_interaction(row: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         row.on_mouse_down(
             gpui::MouseButton::Left,
             cx.listener(|app, _: &MouseDownEvent, _, cx| app.note_stage_interaction(cx)),
@@ -475,9 +526,9 @@ impl ChordialApp {
         } else {
             0.5
         };
-        let icon_side = 20.8; // 1.3em
-        let icon_skip = 32.0 * media_scale;
-        let icon_play = 38.0 * play_scale;
+        let icon_side = 20.8_f32.min(btn * 0.56); // 1.3em，窄屏按按钮边长约束防止溢出
+        let icon_skip = (32.0_f32 * media_scale).min(btn * 0.72);
+        let icon_play = (38.0_f32 * play_scale).min(btn * 0.80);
         let shuffle_active = self.play_mode == PlayMode::Shuffle;
         let repeat_active = matches!(self.play_mode, PlayMode::RepeatAll | PlayMode::RepeatOne);
         // 按钮会切换模式，气泡描述「下一次点击会发生什么」，而不是重复图标名。
@@ -821,46 +872,218 @@ impl ChordialApp {
                         if app.stage_chrome_hidden {
                             return;
                         }
-                        app.stage_view_menu_open = !app.stage_view_menu_open;
+                        app.set_stage_view_menu_open(!app.stage_view_menu_open, cx);
                         app.note_stage_interaction(cx);
-                        cx.notify();
                     });
                 })
         };
 
         // 歌词列一直铺到卡片底边，整条控制行压在歌词之上；occlude 防止
         // 点按钮同时命中背后的歌词「点字跳转时间轴」。
-        div()
-            .w(px(width))
+        Self::stage_row_interaction(
+            div()
+                .w(px(width))
+                .h(px(40.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .occlude()
+                .when(crate::MOBILE_SHELL, |d| d.child(div().flex_1()))
+                .children(fullscreen)
+                .child(select),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// 窄屏 / 紧凑沉浸模式专用底部控制行：一键直达分段视图切换栏（封面 / 歌词 / 队列 / 详情）。
+    ///
+    /// 窄屏下不再把高频视图藏进二级下拉菜单；当前激活项展开高亮胶囊 + 短标签，
+    /// 其余三项保持紧凑图标 + 气泡提示，无歌词时歌词项明确置灰提示原因。
+    pub(super) fn immersive_compact_bottom_row(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let white = gpui::white();
+        let weak = cx.entity().downgrade();
+        let bubble_style = crate::bubble::BubbleStyle::on_dark(Theme::get(cx).font_family.clone());
+        let has_lyrics = self.lyric_view.read(cx).has_lyrics();
+        let active_view = self.visible_stage_view();
+        let compact_narrow = width < 260.0;
+
+        let fullscreen = (!crate::MOBILE_SHELL).then(|| {
+            let weak = weak.clone();
+            let trigger = div()
+                .id("immersive-fullscreen-compact")
+                .size(px(36.0))
+                .rounded(px(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.55)
+                .hover(|s| s.opacity(1.0).bg(white.opacity(0.14)))
+                .active(|s| s.bg(white.opacity(0.22)))
+                .child(crate::icons::icon(crate::icons::Icon::Expand, 16.0, white))
+                .into_any_element();
+            crate::bubble::bubble_button(
+                bubble_style.clone(),
+                "immersive-fullscreen-compact",
+                "切换全屏",
+                trigger,
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    let allowed = weak
+                        .update(cx, |app, cx| {
+                            if app.stage_chrome_hidden {
+                                return false;
+                            }
+                            app.note_stage_interaction(cx);
+                            true
+                        })
+                        .unwrap_or(false);
+                    if allowed {
+                        window.toggle_fullscreen();
+                    }
+                },
+            )
+        });
+
+        let mut tabs = div()
             .h(px(40.0))
+            .px(px(4.0))
+            .rounded(px(20.0))
+            .bg(white.opacity(0.09))
+            .border_1()
+            .border_color(white.opacity(0.12))
             .flex()
             .items_center()
-            .justify_between()
-            .occlude()
-            .when(crate::MOBILE_SHELL, |d| d.child(div().flex_1()))
-            .children(fullscreen)
-            .child(select)
-            .into_any_element()
+            .gap(px(3.0));
+
+        for (index, view) in [
+            StageView::MainOnly,
+            StageView::Lyrics,
+            StageView::Queue,
+            StageView::Audio,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = active_view == view;
+            let disabled = view == StageView::Lyrics && !has_lyrics;
+            let tooltip: SharedString = if disabled {
+                "暂无歌词".into()
+            } else {
+                view.label().into()
+            };
+            let id = match index {
+                0 => "compact-tab-main",
+                1 => "compact-tab-lyrics",
+                2 => "compact-tab-queue",
+                _ => "compact-tab-audio",
+            };
+            let weak = weak.clone();
+            let mut trigger = div()
+                .id(id)
+                .h(px(32.0))
+                .rounded(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .when(active && !compact_narrow, |d| d.px(px(11.0)))
+                .when(!active || compact_narrow, |d| d.w(px(34.0)))
+                .when(active, |d| d.bg(white.opacity(0.20)))
+                .when(!active && !disabled, |d| {
+                    d.hover(|s| s.bg(white.opacity(0.11)))
+                        .active(|s| s.bg(white.opacity(0.18)))
+                })
+                .when(disabled, |d| d.opacity(0.36))
+                .cursor(if disabled {
+                    CursorStyle::Arrow
+                } else {
+                    CursorStyle::PointingHand
+                })
+                .child(crate::icons::icon(
+                    view.icon(),
+                    15.0,
+                    if active {
+                        white.opacity(0.96)
+                    } else {
+                        white.opacity(0.72)
+                    },
+                ));
+            if active && !compact_narrow {
+                trigger = trigger.child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(white.opacity(0.95))
+                        .whitespace_nowrap()
+                        .child(SharedString::from(view.short_label())),
+                );
+            }
+            let button = crate::bubble::bubble_button(
+                bubble_style.clone(),
+                id,
+                tooltip,
+                trigger.into_any_element(),
+                move |_, _, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        if app.stage_chrome_hidden {
+                            return;
+                        }
+                        app.set_stage_view(view, cx);
+                    });
+                },
+            );
+            tabs = tabs.child(button);
+        }
+
+        Self::stage_row_interaction(
+            div()
+                .w(px(width))
+                .h(px(40.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .occlude()
+                .when(crate::MOBILE_SHELL, |d| d.child(div().flex_1()))
+                .children(fullscreen)
+                .child(tabs)
+                .when(crate::MOBILE_SHELL, |d| d.child(div().flex_1())),
+            cx,
+        )
+        .into_any_element()
     }
 
     /// 右下角选择器的下拉菜单：风格参照原生 Select（圆角卡片 + hairline
-    /// 分隔 + 当前项勾选），锚定在视图按钮正上方。
+    /// 分隔 + 当前项勾选），锚定在视图按钮正上方并带弹簧进出场动效。
     pub(super) fn render_stage_view_menu(
         &self,
+        now: Instant,
         right: f32,
         bottom: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.stage_view_menu_open {
+        if !self.stage_view_menu_visible() {
             return div().into_any_element();
         }
+        let progress = self.stage_view_menu_progress(now);
+        let opacity = ramp(progress, 0.0, 1.0);
+        if opacity <= 0.001 {
+            return div().into_any_element();
+        }
+        let rise = 6.0 * (1.0 - progress);
+        let visual = crate::stage_chrome::StageChromeVisual {
+            opacity,
+            scale: 0.95 + 0.05 * progress,
+            blur_radius: px(1.5 * (1.0 - opacity)),
+        };
         let theme = Theme::get(cx).clone();
         let weak = cx.entity().downgrade();
+        let has_lyrics = self.lyric_view.read(cx).has_lyrics();
         let mut panel = div()
             .id("stage-view-menu")
-            .absolute()
-            .right(px(right))
-            .bottom(px(bottom))
             .w(px(196.0))
             .rounded(px(13.0))
             .bg(theme.elevated)
@@ -892,6 +1115,7 @@ impl ChordialApp {
             }
             let weak = weak.clone();
             let active = self.visible_stage_view() == view;
+            let disabled = view == StageView::Lyrics && !has_lyrics;
             panel = panel.child(
                 div()
                     .id(gpui::ElementId::named_usize("stage-view", index))
@@ -901,9 +1125,14 @@ impl ChordialApp {
                     .flex()
                     .items_center()
                     .gap(px(9.0))
-                    .cursor_pointer()
+                    .when(disabled, |d| d.opacity(0.42))
+                    .cursor(if disabled {
+                        CursorStyle::Arrow
+                    } else {
+                        CursorStyle::PointingHand
+                    })
                     .when(active, |d| d.bg(theme.hover))
-                    .hover(|d| d.bg(theme.hover))
+                    .when(!disabled, |d| d.hover(|d| d.bg(theme.hover)))
                     .child(crate::icons::icon(
                         view.icon(),
                         15.0,
@@ -916,7 +1145,15 @@ impl ChordialApp {
                             .text_color(if active { theme.text } else { theme.text_dim })
                             .child(SharedString::from(view.label())),
                     )
-                    .when(active, |d| {
+                    .when(disabled, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_faint)
+                                .child("暂无"),
+                        )
+                    })
+                    .when(active && !disabled, |d| {
                         d.child(crate::icons::icon(
                             crate::icons::Icon::Check,
                             13.0,
@@ -931,6 +1168,18 @@ impl ChordialApp {
                     }),
             );
         }
-        panel.into_any_element()
+        div()
+            .absolute()
+            .right(px(right))
+            .bottom(px((bottom - rise).max(0.0)))
+            .child(
+                crate::stage_chrome::StageChromeGroup::new(
+                    panel,
+                    visual,
+                    crate::stage_chrome::StageChromeAnchor::BottomRight,
+                )
+                .into_any_element(),
+            )
+            .into_any_element()
     }
 }

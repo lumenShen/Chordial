@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/gpui", "vendor/gpui-pre"]
+exclude = ["vendor/gpui", "vendor/gpui-pre", "vendor/gpui-pre-windows"]
 members = [
     "crates/chordal-cache",
     "crates/chordal-android",
@@ -86,6 +86,8 @@ opt-level = 1
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
 # gpui-kit 0.11 锁定 gpui-pre 0.3.14；vendor/gpui-pre 保留原 gpui 0.2.2 的
-# 字形模糊、扫光、场景滤镜、平滑滚动等补丁，并补上 Android 平台。
+# 字形模糊、扫光、场景滤镜等补丁。gpui-pre 0.3.14 上游没有 Android
+# 平台层，Android target 仍需单独移植（桌面端不受影响）。
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 blade-graphics = { path = "vendor/blade-graphics" }

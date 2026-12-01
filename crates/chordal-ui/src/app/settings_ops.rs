@@ -3,6 +3,7 @@
 //! 从 app.rs 拆分而来；仅做代码搬移，行为不变。
 
 use super::*;
+use crate::settings::FontRole;
 
 impl ChordialApp {
     pub(super) fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -147,6 +148,12 @@ impl ChordialApp {
                     self.toggle_appearance(cx);
                 }
             }
+            SettingsAction::SetUiFont(font) => {
+                self.set_font_preference(FontRole::Ui, font, cx);
+            }
+            SettingsAction::SetMonoFont(font) => {
+                self.set_font_preference(FontRole::Mono, font, cx);
+            }
             SettingsAction::SetSmoothScroll(on) => {
                 self.smooth_scroll = on;
                 let mut cfg = self.config.clone();
@@ -285,6 +292,27 @@ impl ChordialApp {
                 self.spawn_library_scan_all(cx);
             }
         }
+    }
+
+    /// 应用字体选择：写配置并重建主题。字体名留空表示恢复“自动”。
+    fn set_font_preference(
+        &mut self,
+        role: FontRole,
+        font: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let font = font
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let mut cfg = self.config.clone();
+        match role {
+            FontRole::Ui => cfg.fonts.ui = font,
+            FontRole::Mono => cfg.fonts.mono = font,
+        }
+        self.commit_config(&cfg);
+        self.apply_theme(cx);
+        // 设置页在发出动作前已更新自己的显示值；这里不能再 update 同一个
+        // 实体（会与其自身的更新栈重入）。重新打开设置时 `sync` 会再对齐。
     }
 
     /// 动画手感：同步进程级全局与配置；改动只影响新动画。
@@ -502,12 +530,18 @@ impl ChordialApp {
         let theme = Theme::get(cx).clone();
         // 手机播放页把歌词视图当背景，使用沉浸样式；其余按当前是否沉浸选择。
         let style = match self.phone_backdrop {
-            PhoneBackdrop::Player | PhoneBackdrop::Split => {
-                immersive_lyric_style(self.viewport_width, self.viewport_height, value)
-            }
-            PhoneBackdrop::Off if self.immersive => {
-                immersive_lyric_style(self.viewport_width, self.viewport_height, value)
-            }
+            PhoneBackdrop::Player | PhoneBackdrop::Split => immersive_lyric_style(
+                &theme,
+                self.viewport_width,
+                self.viewport_height,
+                value,
+            ),
+            PhoneBackdrop::Off if self.immersive => immersive_lyric_style(
+                &theme,
+                self.viewport_width,
+                self.viewport_height,
+                value,
+            ),
             PhoneBackdrop::Off => compact_lyric_style(&theme, value),
         };
         self.lyric_view

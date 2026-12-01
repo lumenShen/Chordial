@@ -47,6 +47,8 @@ impl ChordialApp {
             let title = self.current_title_text();
             let artist = self.current_artist_text();
             let theme = Theme::dark();
+            let compact = !self.layout_one_active(cx, self.viewport_width, self.viewport_height);
+            let playing = self.player_status.state == PlayerState::Playing;
             let cover = crate::widgets::cover_plain(
                 &theme,
                 self.cover_image.clone(),
@@ -54,65 +56,137 @@ impl ChordialApp {
                 crate::layout_morph::QUEUE_COVER_RADIUS,
                 crate::icons::icon(crate::icons::Icon::Note, 20.0, white.opacity(0.35)),
             );
-            self.stage_measurements.observe(
-                StageMode::CompactQueue,
-                div()
-                    .w(px(content_w))
+            let play_btn = compact.then(|| {
+                let weak = weak.clone();
+                let trigger = div()
+                    .id("queue-header-play")
+                    .size(px(36.0))
+                    .rounded(px(18.0))
+                    .bg(white.opacity(0.11))
                     .flex()
                     .items_center()
-                    .gap(px(crate::layout_morph::QUEUE_COVER_GAP))
-                    .pb(px(10.0))
-                    .child(
-                        div()
-                            .opacity(if shared_hidden { 0.0 } else { 1.0 })
-                            .child(cover),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .opacity(if shared_hidden { 0.0 } else { 1.0 })
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .line_height(px(16.0 * INFO_LINE_RATIO))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(white.opacity(0.9))
-                                    .text_ellipsis()
-                                    .child(SharedString::from(title)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .line_height(px(11.0 * INFO_LINE_RATIO))
-                                    .text_color(white.opacity(0.45))
-                                    .text_ellipsis()
-                                    .child(SharedString::from(artist)),
-                            ),
-                    ),
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(white.opacity(0.20)))
+                    .active(|s| s.bg(white.opacity(0.28)))
+                    .child(crate::icons::icon(
+                        if playing {
+                            crate::icons::Icon::Pause
+                        } else {
+                            crate::icons::Icon::Play
+                        },
+                        14.0,
+                        white.opacity(0.92),
+                    ))
+                    .into_any_element();
+                crate::bubble::bubble_button(
+                    crate::bubble::BubbleStyle::on_dark(Theme::get(cx).font_family.clone()),
+                    "queue-header-play",
+                    self.playback_action_label(),
+                    trigger,
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = weak.update(cx, |app, cx| app.toggle_playback(cx));
+                    },
+                )
+            });
+            let mut row = div()
+                .w(px(content_w))
+                .rounded(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(crate::layout_morph::QUEUE_COVER_GAP))
+                .pb(px(10.0))
+                .when(compact, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(white.opacity(0.06)))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .opacity(if shared_hidden { 0.0 } else { 1.0 })
+                        .child(cover),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .opacity(if shared_hidden { 0.0 } else { 1.0 })
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .line_height(px(16.0 * INFO_LINE_RATIO))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(white.opacity(0.9))
+                                .text_ellipsis()
+                                .child(SharedString::from(title)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .line_height(px(11.0 * INFO_LINE_RATIO))
+                                .text_color(white.opacity(0.45))
+                                .text_ellipsis()
+                                .child(SharedString::from(artist)),
+                        ),
+                );
+            if let Some(btn) = play_btn {
+                row = row.child(btn);
+            }
+            let observed = self.stage_measurements.observe(
+                StageMode::CompactQueue,
+                row,
                 &[(0, MeasurePart::Cover), (1, MeasurePart::Info)],
-            )
+            );
+            if compact {
+                let weak = weak.clone();
+                observed
+                    .id("queue-track-header")
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.set_stage_view(StageView::MainOnly, cx);
+                        });
+                    })
+                    .into_any_element()
+            } else {
+                observed.into_any_element()
+            }
         };
 
         let clear = {
             let weak = weak.clone();
+            let confirming = self.queue_clear_confirm;
+            let danger = Theme::get(cx).danger;
             div()
                 .id("queue-clear")
                 .h(px(28.0))
-                .px(px(8.0))
+                .px(px(10.0))
                 .rounded(px(6.0))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .text_size(px(11.5))
-                .text_color(white.opacity(0.55))
-                .hover(|s| s.bg(white.opacity(0.08)).text_color(white.opacity(0.85)))
-                .child("清除")
+                .when(confirming, |d| {
+                    d.bg(danger.opacity(0.22))
+                        .text_color(danger)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .hover(|s| s.bg(danger.opacity(0.32)))
+                })
+                .when(!confirming, |d| {
+                    d.text_color(white.opacity(0.55))
+                        .hover(|s| s.bg(white.opacity(0.08)).text_color(white.opacity(0.85)))
+                })
+                .child(if confirming { "确认清除" } else { "清除" })
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |app, cx| {
+                        if !app.queue_clear_confirm {
+                            app.queue_clear_confirm = true;
+                            cx.notify();
+                            return;
+                        }
+                        app.queue_clear_confirm = false;
                         app.stop_playback(cx);
                         app.set_queue(Arc::new(Vec::new()), None);
                         app.queue_pos = None;
@@ -244,6 +318,7 @@ impl ChordialApp {
                                     )
                                     .on_click(move |_, _, cx| {
                                         let _ = weak_row.update(cx, |app, cx| {
+                                            app.queue_clear_confirm = false;
                                             app.play_from_list(QueueList::Queue, index, cx);
                                         });
                                     })
@@ -262,32 +337,42 @@ impl ChordialApp {
                 .into_any_element()
         };
 
+        // 播放模式胶囊放在独立底栏行里，避免绝对定位盖住队列最后几行。
         let pill = {
             let weak = weak.clone();
             div()
                 .id("queue-mode-pill")
-                .absolute()
-                .bottom(px(22.0))
-                .left(px(if panel {
-                    16.0
-                } else {
-                    ((self.viewport_width - content_w) / 2.0).max(16.0)
-                }))
                 .h(px(32.0))
                 .px(px(14.0))
                 .rounded(px(16.0))
                 .bg(white.opacity(0.10))
+                .border_1()
+                .border_color(white.opacity(0.08))
                 .flex()
                 .items_center()
                 .cursor_pointer()
                 .text_size(px(11.5))
-                .text_color(white.opacity(0.78))
-                .hover(|s| s.bg(white.opacity(0.15)))
+                .text_color(white.opacity(0.82))
+                .hover(|s| s.bg(white.opacity(0.16)))
+                .active(|s| s.bg(white.opacity(0.22)))
                 .child(SharedString::from(mode.full_label()))
                 .on_click(move |_, _, cx| {
-                    let _ = weak.update(cx, |app, cx| app.cycle_play_mode(cx));
+                    let _ = weak.update(cx, |app, cx| {
+                        app.queue_clear_confirm = false;
+                        app.cycle_play_mode(cx);
+                    });
                 })
         };
+        let footer = div()
+            .w(px(content_w))
+            .flex_none()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(white.opacity(0.08))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(pill);
 
         div()
             .size_full()
@@ -301,7 +386,7 @@ impl ChordialApp {
             .child(count_row)
             .child(div().w(px(content_w)).h(px(1.0)).bg(white.opacity(0.10)))
             .child(list)
-            .child(pill)
+            .child(footer)
             .into_any_element()
     }
 }

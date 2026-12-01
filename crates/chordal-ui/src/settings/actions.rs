@@ -206,10 +206,43 @@ impl SettingsView {
             )
         };
 
+        let installed_fonts = cx.text_system().all_font_names();
+        let font_filter_state = cx.new(|cx| {
+            let mut state = InputState::new(cx);
+            state.set_placeholder("输入字体名筛选");
+            state
+        });
+        let font_filter_view = cx.new(|cx| {
+            let weak_filter = weak.clone();
+            InputView::new(font_filter_state.clone(), cx)
+                .with_id("settings-font-filter")
+                .on_submit(move |text, window, cx| {
+                    let _ =
+                        weak_filter.update(cx, |view, cx| view.commit_font_filter(text, window, cx));
+                })
+        });
+        // 输入即筛选：InputState 变更后刷新设置页；同时把列表滚回顶部。
+        cx.observe(&font_filter_state, |view, state, cx| {
+            let text = state.read(cx).content().to_string();
+            if view.font_filter != text {
+                view.font_filter = text;
+                view.font_scroll = gpui::ScrollHandle::new();
+                cx.notify();
+            }
+        })
+        .detach();
         let view = Self {
             handler: Rc::new(handler),
             tab: initial_tab(),
             appearance: cfg.appearance,
+            ui_font: cfg.fonts.ui.clone(),
+            mono_font: cfg.fonts.mono.clone(),
+            installed_fonts,
+            font_picker: None,
+            font_filter: String::new(),
+            font_filter_state,
+            font_filter_view,
+            font_scroll: gpui::ScrollHandle::new(),
             source_preference: cfg.source_preference,
             smooth_scroll: cfg.smooth_scroll,
             audio_band_ranges,
@@ -264,6 +297,14 @@ impl SettingsView {
     /// 打开设置时同步配置与运行时统计。
     pub fn sync(&mut self, cfg: &AppConfig, runtime: SettingsRuntime, cx: &mut Context<Self>) {
         self.appearance = cfg.appearance;
+        self.ui_font = cfg.fonts.ui.clone();
+        self.mono_font = cfg.fonts.mono.clone();
+        self.installed_fonts = cx.text_system().all_font_names();
+        self.font_picker = None;
+        self.font_filter.clear();
+        self.font_filter_state
+            .update(cx, |state, cx| state.set_content("", cx));
+        self.font_scroll = gpui::ScrollHandle::new();
         self.source_preference = cfg.source_preference;
         self.smooth_scroll = cfg.smooth_scroll;
         self.audio_band_ranges = cfg.audio_band_ranges.sanitized();
@@ -301,6 +342,44 @@ impl SettingsView {
 
         self.write_inputs(cx);
         self.notice = None;
+        cx.notify();
+    }
+
+    /// 字体筛选框回车：选中第一个匹配字体；无匹配时保持现状。
+    pub(super) fn commit_font_filter(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(role) = self.font_picker else {
+            return;
+        };
+        let needle = text.trim().to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        let Some(name) = self
+            .installed_fonts
+            .iter()
+            .find(|name| name.to_lowercase().contains(&needle))
+            .cloned()
+        else {
+            return;
+        };
+        match role {
+            FontRole::Ui => self.ui_font = Some(name.clone()),
+            FontRole::Mono => self.mono_font = Some(name.clone()),
+        }
+        self.font_picker = None;
+        self.font_filter.clear();
+        self.font_filter_state
+            .update(cx, |state, cx| state.set_content("", cx));
+        let action = match role {
+            FontRole::Ui => SettingsAction::SetUiFont(Some(name)),
+            FontRole::Mono => SettingsAction::SetMonoFont(Some(name)),
+        };
+        self.emit(action, window, cx);
         cx.notify();
     }
 

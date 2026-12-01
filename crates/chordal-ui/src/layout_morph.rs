@@ -200,10 +200,26 @@ pub fn immersive_lyric_padding(width: f32, height: f32) -> f32 {
 }
 
 pub const QUEUE_TOP_PAD: f32 = 4.0;
-pub const QUEUE_HINT_H: f32 = 58.0;
+pub const QUEUE_PANEL_PAD: f32 = 12.0;
 pub const QUEUE_COVER: f32 = 54.0;
 pub const QUEUE_COVER_RADIUS: f32 = 1.0;
 pub const QUEUE_COVER_GAP: f32 = 12.0;
+
+/// 紧凑「显示歌词」顶栏的封面与信息几何（唯一真值源）。
+///
+/// 顶栏与 `COMPACT_TOP`（56px 统一紧凑顶栏）平齐，左右按歌词正文 1em
+/// 内缩；渲染层与 `StageMode::CompactLyrics` 兜底几何共用这里。
+pub fn compact_lyrics_header_rect(width: f32, height: f32) -> (f32, f32, f32, f32, f32) {
+    let em = 16.0_f32;
+    let lyric_pad = immersive_lyric_padding(width, height).min(width * 0.5);
+    let left = lyric_pad.max(0.0);
+    let content_w = (width - left * 2.0).max(1.0);
+    let cover_side =
+        (if width <= 480.0 { em * 4.5 } else { em * 6.0 }).min((content_w * 0.5).max(24.0));
+    let header_top = COMPACT_TOP + 6.0;
+    let info_w = (content_w - cover_side - em).max(1.0);
+    (left, header_top, content_w, cover_side, info_w)
+}
 
 /// 竖屏内容列宽（封面、信息、进度、传输、音量、底栏共用）。
 pub fn compact_content_w(width: f32, height: f32) -> f32 {
@@ -484,7 +500,7 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
             artist_weight: 400.0,
             opacity: 1.0,
         },
-        StageMode::PhonePlayer | StageMode::CompactArt | StageMode::CompactLyrics => {
+        StageMode::PhonePlayer | StageMode::CompactArt => {
             let cover_size = compact_cover_size(width, height);
             let cover_x = ((width - cover_size) * 0.5).max(0.0);
             let title_size = (height * 0.02).max(16.0);
@@ -513,14 +529,42 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
             }
             .with_info_height()
         }
+        StageMode::CompactLyrics => {
+            let (left, header_top, _content_w, cover_side, info_row_w) =
+                compact_lyrics_header_rect(width, height);
+            let title_size = (height * 0.02).clamp(14.0, 20.0);
+            let info_h = title_size * INFO_LINE_RATIO * 2.0;
+            StageGeometry {
+                cover: StageRect {
+                    x: left,
+                    y: header_top,
+                    w: cover_side,
+                    h: cover_side,
+                },
+                cover_radius: 1.0,
+                info: StageRect {
+                    x: left + cover_side + 16.0,
+                    y: header_top + (cover_side - info_h) * 0.5,
+                    w: info_text_width(info_row_w, width, height),
+                    h: info_h,
+                },
+                title_size,
+                artist_size: title_size,
+                line_gap: 0.0,
+                title_weight: 500.0,
+                artist_weight: 400.0,
+                opacity: 1.0,
+            }
+        }
         StageMode::CompactQueue => {
             let content_w = compact_content_w(width, height);
-            let stage_x = ((width - content_w) * 0.5).max(0.0);
+            let stage_x = ((width - content_w) * 0.5).max(0.0) + QUEUE_PANEL_PAD;
+            let inner_w = (content_w - QUEUE_PANEL_PAD * 2.0).max(1.0);
             let title_size = 16.0;
             let artist_size = 11.0;
             let line_gap = 2.0;
             let info_h = title_size * INFO_LINE_RATIO + artist_size * INFO_LINE_RATIO + line_gap;
-            let header_y = QUEUE_TOP_PAD + QUEUE_HINT_H;
+            let header_y = COMPACT_TOP + QUEUE_PANEL_PAD + QUEUE_TOP_PAD;
             StageGeometry {
                 cover: StageRect {
                     x: stage_x,
@@ -532,7 +576,7 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
                 info: StageRect {
                     x: stage_x + QUEUE_COVER + QUEUE_COVER_GAP,
                     y: header_y + (QUEUE_COVER - info_h) * 0.5,
-                    w: (content_w - QUEUE_COVER - QUEUE_COVER_GAP).max(0.0),
+                    w: (inner_w - QUEUE_COVER - QUEUE_COVER_GAP - 44.0).max(0.0),
                     h: info_h,
                 },
                 title_size,
@@ -544,9 +588,9 @@ pub fn immersive_geometry(mode: StageMode, width: f32, height: f32) -> StageGeom
             }
         }
         StageMode::CompactPanel => {
-            // 音频详情没有静态封面/文案；借用封面态几何作为淡出锚点。
-            let mut geometry = immersive_geometry(StageMode::CompactArt, width, height);
-            geometry.opacity = 0.0;
+            // 音频详情在紧凑模式有自己的顶部曲目头，借用队列页头几何让封面自然收口。
+            let mut geometry = immersive_geometry(StageMode::CompactQueue, width, height);
+            geometry.opacity = 1.0;
             geometry
         }
         StageMode::WideSplit => {
@@ -953,5 +997,22 @@ mod tests {
         let content = compact_content_w(w, h);
         assert!((compact.w - content).abs() < 0.001);
         assert!((compact.x - (w - content) * 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn compact_lyrics_fallback_uses_small_header_cover() {
+        let (w, h) = (400.0, 800.0);
+        let art = immersive_geometry(StageMode::CompactArt, w, h);
+        let lyrics = immersive_geometry(StageMode::CompactLyrics, w, h);
+        let (left, header_top, _content_w, cover_side, _info_w) =
+            compact_lyrics_header_rect(w, h);
+
+        assert!(lyrics.is_valid());
+        assert!(lyrics.cover.w < art.cover.w);
+        assert!((lyrics.cover.x - left).abs() < 0.01);
+        assert!((lyrics.cover.y - header_top).abs() < 0.01);
+        assert!((lyrics.cover.w - cover_side).abs() < 0.01);
+        // 曲名/艺人位于小封面右侧，而不是大封面下方。
+        assert!(lyrics.info.x > lyrics.cover.x + lyrics.cover.w);
     }
 }

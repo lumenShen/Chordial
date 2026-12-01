@@ -93,6 +93,17 @@ pub(super) enum StageView {
     MainOnly,
 }
 
+/// 沉浸页下拉手势起手位置：未越过拖拽死区时用于区分轻点行为。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SheetDragSource {
+    #[default]
+    Other,
+    /// 顶部小白条 / 把手区域：轻点退出沉浸模式，下拉跟手收起。
+    Pill,
+    /// 封面区域：窄屏轻点进入歌词，下拉跟手收起。
+    Cover,
+}
+
 impl StageView {
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -103,12 +114,21 @@ impl StageView {
         }
     }
 
+    pub(super) fn short_label(self) -> &'static str {
+        match self {
+            Self::Lyrics => "歌词",
+            Self::Queue => "队列",
+            Self::Audio => "详情",
+            Self::MainOnly => "封面",
+        }
+    }
+
     pub(super) fn icon(self) -> crate::icons::Icon {
         match self {
             Self::Lyrics => crate::icons::Icon::Lyrics,
             Self::Queue => crate::icons::Icon::Queue,
             Self::Audio => crate::icons::Icon::Sliders,
-            Self::MainOnly => crate::icons::Icon::Expand,
+            Self::MainOnly => crate::icons::Icon::Note,
         }
     }
 }

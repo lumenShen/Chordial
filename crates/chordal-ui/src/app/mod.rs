@@ -54,7 +54,7 @@ use crate::layout_morph::{
     DOCK_PLAY_BTN, DOCK_TIMELINE_H, DOCK_TITLE_SIZE, DOCK_TRACK_PAD_X, DOCK_TRANSPORT_BTN,
     DOCK_TRANSPORT_GAP, DOCK_TRANSPORT_PAD_X, DOCK_UPPER_GAP, INFO_ACTION_GAP, INFO_LINE_RATIO,
     STAGE_PROGRESS_H, STAGE_VOLUME_H, StageGeometry, StageMode, StageRect, amll_info_height,
-    dock_rect, immersive_lyric_font_size, immersive_lyric_padding, info_action_side,
+    dock_rect, immersive_lyric_font_size, info_action_side,
     info_text_width, stable_lyric_pad, stage_bottom_rect, stage_button_size, stage_volume_visible,
 };
 use crate::lyrics::{cover_url, decode_data_url_image, fetch_cover_blocking, to_amll_lyrics};
@@ -137,10 +137,11 @@ fn overlay_color(bg: gpui::Hsla, fg: gpui::Hsla) -> gpui::Hsla {
     .into()
 }
 
-/// 量一行文字的宽度（与 gpui 默认 `.SystemUIFont` 的排版一致），
+/// 量一行文字的宽度（使用当前界面字体，与正文排版一致），
 /// 用于判断 AMLL TextMarquee 是否需要滚动以及滚动距离。
 fn measure_text_width(
     window: &mut Window,
+    font_family: &SharedString,
     text: &str,
     font_size: f32,
     weight: gpui::FontWeight,
@@ -148,7 +149,7 @@ fn measure_text_width(
     if text.is_empty() {
         return 0.0;
     }
-    let mut font = gpui::font(".SystemUIFont");
+    let mut font = gpui::font(font_family.clone());
     font.weight = weight;
     let run = TextRun {
         len: text.len(),
@@ -361,6 +362,9 @@ pub struct ChordialApp {
     immersive: bool,
     /// 沉浸页顶部拖拽条的下拉关闭手势；None = 当前没有手势。
     sheet_drag: Option<SheetDrag>,
+    sheet_drag_source: SheetDragSource,
+    /// 本次按下是否刚刚唤出被闲置隐藏的控件；若是，松手时不顺手切视图/退出。
+    sheet_drag_woke_chrome: bool,
     /// 顶部把手文案提示的起点：进入沉浸页后展示 5s，再淡回小白条。
     /// 文案的淡出曲线由 `motion.hint` 驱动，这里只保留一次性唤醒的时刻。
     immersive_hint_at: Option<Instant>,
@@ -510,15 +514,20 @@ fn compact_lyric_style(theme: &Theme, sweep_fade_em: f32) -> LyricTextStyle {
 
 /// AMLL 等价字号：Medium 档 `max(max(5vh, 2.5vw), 14px)`；宽 ≤768 用
 /// `max(8vw, 12px)`。是否竖向由宽高比决定（影响底部 mask 渐隐）。
-fn immersive_lyric_style(width: f32, height: f32, sweep_fade_em: f32) -> LyricTextStyle {
+fn immersive_lyric_style(
+    theme: &Theme,
+    width: f32,
+    height: f32,
+    sweep_fade_em: f32,
+) -> LyricTextStyle {
     // 歌词视口左右内边距 = 1em = 字号；竖屏顶栏/控件按同一字号内缩，
     // 三者才能共用同一条左对齐线（见 `vertical_lyrics_geometry`）。
     let font = immersive_lyric_font_size(width, height);
     let vertical = width < height;
     LyricTextStyle {
-        // 用平台系统字体：Windows 是 Segoe UI，Android 是 Roboto，
-        // 避免硬编码桌面字体名在移动端触发字体解析失败。
-        font_family: ".SystemUIFont".into(),
+        // 跟随用户字体偏好；用户未选或字体缺失时由 GPUI 回退到
+        // 程序默认字体 / 平台系统 UI 字体。
+        font_family: theme.font_family.clone(),
         font_weight: gpui::FontWeight::SEMIBOLD,
         base_font_size: font,
         line_height_ratio: 1.2,
@@ -565,7 +574,9 @@ impl Render for ChordialApp {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
-        let size_changed = width != self.viewport_width || height != self.viewport_height;
+        let prev_width = self.viewport_width;
+        let prev_height = self.viewport_height;
+        let size_changed = width != prev_width || height != prev_height;
         self.viewport_width = width;
         self.viewport_height = height;
         // 断点迁移必须在任何页面渲染之前：它会收敛手机页/抽屉/歌词背景，
@@ -574,25 +585,30 @@ impl Render for ChordialApp {
         self.handle_viewport_class_change(class, cx);
         if size_changed {
             self.apply_lyric_presentation(cx);
-            self.retarget_stage_for_viewport(now, cx);
+            self.retarget_stage_for_viewport(prev_width, prev_height, now, cx);
         }
         self.prepare_stage_transition(now, cx);
         self.cleanup_finished_animations(now, cx);
         // 跟随显示器刷新率驱动动画：300Hz 屏即 ~300fps，60Hz 屏即 60fps。
         // 动画全部结束后不再请求下一帧。
-        if self.ui_anim_active() {
+        if self.ui_anim_active(now) {
             window.request_animation_frame();
         }
         // 队列被替换/增删后计划会失效；在渲染“接下来播放”和 Dock 预览前
         // 重建，保证预览顺序与下一次实际选曲一致。
         self.sync_shuffle_plan();
         let base: AnyElement = if self.immersive {
-            let width = f32::from(viewport.width);
-            let height = f32::from(viewport.height);
+            let width = self.viewport_width;
+            let height = self.viewport_height;
             // 每帧重算沉浸样式；视图内部按完整样式去重，只有字号/字重/行高
             // 真正变化时才重排。不能只比较字号：窗口高度恰好让沉浸字号落在
             // 44px 附近时，面板样式（MEDIUM 44 / 行高 1.35）会被误认为已应用。
-            let style = immersive_lyric_style(width, height, self.lyric_sweep_fade_em);
+            let style = immersive_lyric_style(
+                Theme::get(cx),
+                width,
+                height,
+                self.lyric_sweep_fade_em,
+            );
             // 竖屏歌词的底部控件遮罩用 CSS mask-image 语义：只淡化歌词字形，
             // 不叠黑层。进度条在闲置态也保留，因此遮罩不随 chrome 归零，
             // 否则歌词会直接压到进度条上。
@@ -610,38 +626,47 @@ impl Render for ChordialApp {
                 view.set_bottom_mask(bottom_mask);
             });
             let scope = PerfScope::enter("ui.render.pass");
-            let immersive = self.render_immersive(window, cx);
+            let immersive = self.render_immersive(now, window, cx);
             scope.finish(1);
-            if self.eq_open {
-                div()
-                    .size_full()
-                    .relative()
-                    .child(immersive)
-                    .child(gpui::batch_layer(self.render_eq(window, cx)))
-                    .into_any_element()
-            } else {
-                // Dock→全屏展开或下拉收起时，卡片没有铺满窗口：把主面板画在
-                // 背后，让露出的区域真的能看到列表与 Dock。手机宽度下背后
-                // 必须是手机壳，否则会露出被压扁的三栏。
-                let dock_p = self.immersive_dock_progress(now, height);
-                if dock_p > 0.0001 {
-                    let main = if self.is_phone() {
-                        self.render_phone_main(window, cx, true)
-                    } else {
-                        self.render_main(window, cx, true)
-                    };
-                    // 沉浸层必须绝对定位覆盖在主面板之上；作为普通 flex 子元素
-                    // 会被排到主面板后面/下方，拖拽时只剩主面板可见。
-                    div()
-                        .size_full()
-                        .relative()
-                        .child(div().opacity(ramp(dock_p, 0.0, 0.38)).child(main))
-                        .child(div().absolute().inset_0().child(immersive))
-                        .into_any_element()
+            // Dock→全屏展开、下拉收起或退出等待测量源端 Dock 时，把主面板以完整
+            // 视口尺寸与不透明底色画在卡片背后：
+            // 1. 保持根壳结构恒定（slot 0 背景槽 + slot 1 沉浸层），避免动画首尾
+            //    切换元素树层级破坏焦点与手势状态；
+            // 2. 背景槽必须 `.size_full()` 且不降透明度，避免主面板高度塌陷或把
+            //    浅色背景半透明叠在清屏色上发灰；
+            // 3. 退出收起等待测量源端（Dock / MiniPlayer）时也挂载主面板，避免
+            //    `dock_p == 0` 时测不到 Dock 导致 120ms 冻结死锁。
+            let dock_p = self.immersive_dock_progress(now, height);
+            let needs_source_measure = self
+                .stage_request
+                .as_ref()
+                .is_some_and(|request| request.to_mode.is_source());
+            let show_main_backdrop = !self.eq_open && (dock_p > 0.0001 || needs_source_measure);
+            let mut backdrop_slot = div().id("immersive-backdrop-slot").size_full();
+            if show_main_backdrop {
+                let main = if self.is_phone() {
+                    self.render_phone_main(window, cx, true)
                 } else {
-                    immersive
-                }
+                    self.render_main(window, cx, true)
+                };
+                backdrop_slot = backdrop_slot.child(main);
             }
+            let mut shell = div()
+                .id("immersive-shell")
+                .size_full()
+                .relative()
+                .child(backdrop_slot)
+                .child(
+                    div()
+                        .id("immersive-layer")
+                        .absolute()
+                        .inset_0()
+                        .child(immersive),
+                );
+            if self.eq_open {
+                shell = shell.child(gpui::batch_layer(self.render_eq(window, cx)));
+            }
+            shell.into_any_element()
         } else {
             // 退出沉浸层后恢复样式自带的底部 mask，避免沿用它。
             self.lyric_view

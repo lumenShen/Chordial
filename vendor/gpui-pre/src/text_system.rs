@@ -268,6 +268,12 @@ impl TextSystem {
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
             fallback_font_stack: smallvec![
+                // 平台系统 UI 字体：任何未安装的字体名都优先回退到这里
+                // （Windows 解析为 Microsoft YaHei UI，macOS 为系统字体）。
+                // 旧版 gpui 在 DirectWrite 层对未知字体做过同样的兜底；
+                // gpui-pre 只保留通用栈，缺失的 CJK 字体落到 Segoe UI 后
+                // 按字形回退会丢字。
+                font(".SystemUIFont"),
                 // TODO: Remove this when Linux have implemented setting fallbacks.
                 font(".ZedMono"),
                 font(".ZedSans"),

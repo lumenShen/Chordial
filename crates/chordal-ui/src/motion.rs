@@ -133,6 +133,24 @@ impl MotionTuning {
     ) -> MotionSpring {
         MotionSpring::new(from, to, v0, now, self.spec(base), value_tol, velocity_tol)
     }
+
+    /// 构造一条不产生过冲的临界阻尼弹簧（用于有硬边界的卡片展开/收起通道，
+    /// 避免欠阻尼过冲在 `clamp(0.0, 1.0)` 后再次回弹，导致末段树结构与边框闪动）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn spring_critically_damped(
+        self,
+        base: Duration,
+        from: f32,
+        to: f32,
+        v0: f32,
+        now: Instant,
+        value_tol: f32,
+        velocity_tol: f32,
+    ) -> MotionSpring {
+        let mut spec = self.spec(base);
+        spec.zeta = spec.zeta.max(1.0);
+        MotionSpring::new(from, to, v0, now, spec, value_tol, velocity_tol)
+    }
 }
 
 /// 解析解参数。`zeta < 1` 为欠阻尼，`zeta = 1` 为临界阻尼，`zeta > 1` 为过阻尼。
@@ -674,6 +692,7 @@ pub struct MotionSystem {
     pub chrome: Option<MotionSpring>,
     pub hint: Option<MotionSpring>,
     pub phone_sheet: Option<MotionSpring>,
+    pub view_menu: Option<MotionSpring>,
 }
 
 impl MotionSystem {
@@ -715,6 +734,9 @@ impl MotionSystem {
             self.phone_sheet = None;
             events.phone_sheet_done = true;
         }
+        if self.view_menu.is_some_and(|s| s.done(now)) {
+            self.view_menu = None;
+        }
         events
     }
 
@@ -729,6 +751,7 @@ impl MotionSystem {
             || self.chrome.is_some_and(|s| s.active(now))
             || self.hint.is_some_and(|s| s.active(now))
             || self.phone_sheet.is_some_and(|s| s.active(now))
+            || self.view_menu.is_some_and(|s| s.active(now))
     }
 }
 
@@ -1094,5 +1117,32 @@ mod tests {
             );
         }
         assert!(system.cover.is_none());
+    }
+
+    #[test]
+    fn critically_damped_dock_spring_never_overshoots_or_rebounds() {
+        let now = Instant::now();
+        // 即使在 Bouncy + 高超伸倍率下，临界阻尼弹簧从 1 -> 0 也必须单调递减，
+        // 绝不跌破 0 后再回弹跨过阈值。
+        let tuning = MotionTuning::new(MotionPreset::Bouncy, 1.0, 2.0);
+        let spring = tuning.spring_critically_damped(
+            Duration::from_millis(320),
+            1.0,
+            0.0,
+            0.0,
+            now,
+            PROGRESS_TOL.0,
+            PROGRESS_TOL.1,
+        );
+        let mut prev = 1.0f32;
+        for ms in 0..=1500 {
+            let value = spring.value(now + Duration::from_millis(ms));
+            assert!(
+                value >= -1e-6 && value <= prev + 1e-6,
+                "ms={ms} prev={prev} value={value}"
+            );
+            prev = value;
+        }
+        assert!(spring.done(now + Duration::from_millis(1500)));
     }
 }

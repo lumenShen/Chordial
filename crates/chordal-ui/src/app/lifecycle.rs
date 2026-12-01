@@ -339,6 +339,8 @@ impl ChordialApp {
             no_bg: std::env::var_os("CHORDIAL_NO_BG").is_some(),
             immersive: false,
             sheet_drag: None,
+            sheet_drag_source: SheetDragSource::Other,
+            sheet_drag_woke_chrome: false,
             motion: crate::motion::MotionSystem::default(),
             stage_measurements: crate::app::stage_measure::StageMeasurements::default(),
             stage_request: None,
@@ -803,13 +805,22 @@ impl ChordialApp {
             Appearance::Light => Appearance::Dark,
         };
         self.appearance = mode;
-        Theme::for_mode(mode).set_global(cx);
-        crate::set_system_bars_dark(mode == Appearance::Dark);
-        // 歌词 view 的颜色/字体在构造时缓存，切换主题后按当前路由统一重放。
-        self.apply_lyric_presentation(cx);
         let mut cfg = self.config.clone();
         cfg.appearance = mode;
         self.commit_config(&cfg);
+        self.apply_theme(cx);
+    }
+
+    /// 重建全局主题：保留用户的字体偏好，缺字体时由 GPUI 回退到系统 UI 字体。
+    /// 明暗切换与字体变更都统一走这里，避免任何一条路径把字体重置成默认值。
+    pub(super) fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        let installed = cx.text_system().all_font_names();
+        let mut theme = Theme::for_mode(self.appearance);
+        theme.apply_font_preferences(&self.config.fonts, &installed);
+        theme.set_global(cx);
+        crate::set_system_bars_dark(self.appearance == Appearance::Dark);
+        // 歌词 view 的颜色/字体在构造时缓存，主题变化后按当前路由统一重放。
+        self.apply_lyric_presentation(cx);
         cx.notify();
     }
 }

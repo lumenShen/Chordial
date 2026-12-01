@@ -237,38 +237,36 @@ impl ChordialApp {
         true
     }
 
-    pub(super) fn ui_anim_active(&self) -> bool {
+    pub(super) fn ui_anim_active(&self, now: Instant) -> bool {
         if self.bench_anim {
             return true;
         }
         let running = |start: Option<Instant>, ms: f32| {
-            start.is_some_and(|t| t.elapsed().as_secs_f32() * 1000.0 < ms)
+            start.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() * 1000.0 < ms)
         };
         running(self.ui_anim_enter, Self::UI_ANIM_PRESS_MS)
             || running(self.ui_anim_play, Self::UI_ANIM_PRESS_MS)
             || running(self.ui_anim_shuffle, Self::UI_ANIM_PRESS_MS)
             || running(self.ui_anim_repeat, Self::UI_ANIM_PRESS_MS)
-            || self
-                .ui_anim_volume
-                .is_some_and(|(t, _)| t.elapsed().as_secs_f32() * 1000.0 < Self::UI_ANIM_SPEAKER_MS)
-            || self.immersive_hint_fading(Instant::now())
-            || self.stage_chrome_fading(Instant::now())
-            || self.motion.any_active(Instant::now())
-            || self
-                .info_marquee
-                .is_some_and(|marquee| marquee.active(Instant::now()))
+            || self.ui_anim_volume.is_some_and(|(t, _)| {
+                now.saturating_duration_since(t).as_secs_f32() * 1000.0 < Self::UI_ANIM_SPEAKER_MS
+            })
+            || self.immersive_hint_fading(now)
+            || self.stage_chrome_fading(now)
+            || self.motion.any_active(now)
+            || self.info_marquee.is_some_and(|marquee| marquee.active(now))
             || self.stage_transition.is_some()
             || self.stage_request.is_some()
             || self.stage_measurements.measuring()
             || self
                 .sheet_drag
                 .as_ref()
-                .is_some_and(|drag| drag.animating(Instant::now()))
-            || self.phone_sheet_animating(Instant::now())
+                .is_some_and(|drag| drag.animating(now))
+            || self.phone_sheet_animating(now)
             || self
                 .phone_edge_swipe
                 .as_ref()
-                .is_some_and(|swipe| swipe.animating(Instant::now()))
+                .is_some_and(|swipe| swipe.animating(now))
     }
 
     /// 安排一次重绘。帧节奏由 `Render` 中的 `request_animation_frame` 驱动：
@@ -327,10 +325,16 @@ impl ChordialApp {
         // 下拉关闭：回弹结束直接收手；关闭动画结束才真正退出沉浸层。
         let drag_outcome = self.sheet_drag.as_ref().and_then(|drag| drag.settled(now));
         match drag_outcome {
-            Some(SheetDragOutcome::Returned) => self.sheet_drag = None,
+            Some(SheetDragOutcome::Returned) => {
+                self.sheet_drag = None;
+                self.sheet_drag_source = SheetDragSource::Other;
+                self.sheet_drag_woke_chrome = false;
+            }
             Some(SheetDragOutcome::Dismissed) => {
                 // 下拉手势已经把卡片带到 Dock 位置，无需再跑一遍收起弹簧。
                 self.sheet_drag = None;
+                self.sheet_drag_source = SheetDragSource::Other;
+                self.sheet_drag_woke_chrome = false;
                 self.finish_immersive_exit(cx);
             }
             None => {}
@@ -422,14 +426,59 @@ impl ChordialApp {
         }
     }
 
+    /// 视图选择器下拉菜单的显隐控制（160ms 临界阻尼弹簧，锚定按钮进出场）。
+    pub(super) fn set_stage_view_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.stage_view_menu_open == open {
+            return;
+        }
+        let now = Instant::now();
+        self.stage_view_menu_open = open;
+        let target = if open { 1.0 } else { 0.0 };
+        if let Some(spring) = self.motion.view_menu.as_mut() {
+            spring.retarget_with(target, spring.sample(now).velocity, now);
+        } else {
+            let from = 1.0 - target;
+            self.motion.view_menu = Some(current_tuning(cx).spring_critically_damped(
+                Duration::from_millis(160),
+                from,
+                target,
+                0.0,
+                now,
+                PROGRESS_TOL.0,
+                PROGRESS_TOL.1,
+            ));
+        }
+        self.ensure_ui_anim_ticker(cx);
+        cx.notify();
+    }
+
+    pub(super) fn stage_view_menu_visible(&self) -> bool {
+        self.stage_view_menu_open || self.motion.view_menu.is_some()
+    }
+
+    pub(super) fn stage_view_menu_progress(&self, now: Instant) -> f32 {
+        self.motion
+            .view_menu
+            .as_ref()
+            .map(|spring| spring.value(now).clamp(0.0, 1.0))
+            .unwrap_or(if self.stage_view_menu_open { 1.0 } else { 0.0 })
+    }
+
     // ---------- 沉浸页下拉关闭 ----------
     //
     // 顶部拖拽条是统一的 sheet 把手：按下开始记手，向下拖动时整页跟手
     // 下移并露出主面板，松手后按位移/速度回弹或退出沉浸层（参考视频的
     // 播放页下拉关闭手感）。
 
-    pub(super) fn begin_sheet_drag(&mut self, y: f32, cx: &mut Context<Self>) {
+    pub(super) fn begin_sheet_drag(
+        &mut self,
+        y: f32,
+        source: SheetDragSource,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
+        let woke = self.stage_chrome_hidden;
+        self.note_stage_interaction(cx);
         if !self.immersive
             || self.eq_open
             || self.sheet_drag.is_some()
@@ -438,6 +487,8 @@ impl ChordialApp {
         {
             return;
         }
+        self.sheet_drag_source = source;
+        self.sheet_drag_woke_chrome = woke;
         self.sheet_drag = Some(SheetDrag::begin(y, now));
         cx.notify();
     }
@@ -450,13 +501,54 @@ impl ChordialApp {
         }
     }
 
+    /// 下拉关闭时的完整行程距离：手机播放页本身全屏（`dock_rect.y == 0`），
+    /// 必须使用整窗高度作为分母，否则拖动 2px 进度就会直接跳到 1.0。
+    pub(super) fn sheet_dismiss_distance(&self, height: f32) -> f32 {
+        if self.source_stage_mode() == StageMode::PhonePlayer {
+            height.max(1.0)
+        } else {
+            self.current_dock_rect().y.max(1.0)
+        }
+    }
+
     pub(super) fn release_sheet_drag(&mut self, y: f32, height: f32, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let dock_y = self.current_dock_rect().y;
+        let dismiss_distance = self.sheet_dismiss_distance(height);
+        let source = self.sheet_drag_source;
+        let woke_chrome = self.sheet_drag_woke_chrome;
+        let mut clicked = false;
         if let Some(drag) = &mut self.sheet_drag {
-            drag.release(y, height, dock_y, now, current_tuning(cx));
-            if !drag.animating(now) && drag.settled(now).is_none() {
+            drag.release(y, height, dismiss_distance, now, current_tuning(cx));
+            if !drag.engaged() {
+                clicked = true;
                 self.sheet_drag = None;
+                self.sheet_drag_source = SheetDragSource::Other;
+                self.sheet_drag_woke_chrome = false;
+            } else if !drag.animating(now) && drag.settled(now).is_none() {
+                self.sheet_drag = None;
+                self.sheet_drag_source = SheetDragSource::Other;
+                self.sheet_drag_woke_chrome = false;
+            }
+        }
+        if clicked && !woke_chrome {
+            match source {
+                SheetDragSource::Pill => {
+                    self.exit_immersive(cx);
+                    return;
+                }
+                SheetDragSource::Cover => {
+                    // 窄屏封面态轻点专辑封面直接切到歌词（有歌词时），
+                    // 与手机播放器及主流音乐应用直觉一致。
+                    if self.immersive_layout(cx) == immersive_layout::ImmersiveLayout::CompactArt {
+                        if self.lyric_view.read(cx).has_lyrics() {
+                            self.set_stage_view(StageView::Lyrics, cx);
+                        } else {
+                            self.show_portrait_toast("暂无歌词", cx);
+                        }
+                        return;
+                    }
+                }
+                SheetDragSource::Other => {}
             }
         }
         self.ensure_ui_anim_ticker(cx);
@@ -488,7 +580,7 @@ impl ChordialApp {
 
     /// Dock→全屏共享布局的当前进度：`1.0` = 页面仍完全贴在 Dock 上，
     /// `0.0` = 已铺满整个窗口。展开动画与下拉手势共用这一条通道。
-    pub(super) fn immersive_dock_progress(&self, now: Instant, _height: f32) -> f32 {
+    pub(super) fn immersive_dock_progress(&self, now: Instant, height: f32) -> f32 {
         // 实测等待期间冻结卡片与共享几何，目标就绪后再从同一速度续接。
         if let Some((progress, _)) = self
             .stage_request
@@ -505,8 +597,8 @@ impl ChordialApp {
         if let Some(drag) = self.sheet_drag.as_ref()
             && (drag.engaged() || drag.animating(now))
         {
-            let dock_y = self.current_dock_rect().y.max(1.0);
-            return (drag.offset(now) / dock_y).clamp(0.0, 1.0);
+            let dismiss_distance = self.sheet_dismiss_distance(height);
+            return (drag.offset(now) / dismiss_distance).clamp(0.0, 1.0);
         }
         if self.motion.dock_collapsing {
             return 1.0;
@@ -514,8 +606,28 @@ impl ChordialApp {
         0.0
     }
 
+    /// 读取当前在途 Dock 展开/收起通道的位置与速度（涵盖测量冻结态与运行态）。
+    pub(super) fn current_dock_motion_state(&self, now: Instant) -> Option<(f32, f32)> {
+        if let Some((progress, velocity)) = self
+            .stage_request
+            .as_ref()
+            .and_then(|request| request.source_progress)
+        {
+            return Some((progress.clamp(0.0, 1.0), velocity));
+        }
+        self.motion.dock.as_ref().map(|spring| {
+            let sample = spring.sample(now);
+            (sample.value.clamp(0.0, 1.0), sample.velocity)
+        })
+    }
+
     pub(super) fn immersive_expanding(&self, now: Instant) -> bool {
-        self.motion.dock.as_ref().is_some_and(|s| s.active(now))
+        (!self.motion.dock_collapsing
+            && self
+                .stage_request
+                .as_ref()
+                .is_some_and(|request| request.source_progress.is_some()))
+            || self.motion.dock.as_ref().is_some_and(|s| s.active(now))
     }
 
     pub(super) fn stage_measurement_mode(&self, cx: &App) -> StageMode {
@@ -544,37 +656,37 @@ impl ChordialApp {
     /// 请求退出沉浸层：先播完反向收起动画，落点与 Dock 重合后才真正卸载。
     ///
     /// 从当前 `p` 起弹簧而不是固定从 0 起：展开没结束就按 Esc、或连续切换时，
-    /// 卡片不会先跳回满屏再收起。
+    /// 卡片不会先跳回满屏再收起。弹簧创建推迟到源端实测就绪，避免等待期间
+    /// 在后台提前收敛导致退出动画丢失。
     pub(super) fn exit_immersive(&mut self, cx: &mut Context<Self>) {
         if !self.immersive || self.motion.dock_collapsing {
             return;
         }
         let now = Instant::now();
-        // 采样当前位置与速度：展开没结束就退出时也不会顿一下再反向。
+        // 采样当前位置与速度：覆盖运行态与测量冻结态，展开未开始或未结束就退出时
+        // 都不会顿一下或先跳回满屏。
         let (p, velocity) = self
-            .motion
-            .dock
-            .as_ref()
-            .map(|s| {
-                let sample = s.sample(now);
-                (sample.value, sample.velocity)
-            })
-            .unwrap_or((0.0, 0.0));
+            .current_dock_motion_state(now)
+            .unwrap_or_else(|| (self.immersive_dock_progress(now, self.viewport_height), 0.0));
         let p = p.clamp(0.0, 1.0);
+        if (1.0 - p).abs() < 0.001 && velocity.abs() < 0.01 {
+            // 仍在首帧测量冻结态（卡片还未离开 Dock）：直接结束退出，无需再跑收起。
+            self.finish_immersive_exit(cx);
+            cx.notify();
+            return;
+        }
         self.sheet_drag = None;
-        self.motion.dock = Some(current_tuning(cx).spring(
-            Duration::from_secs_f32(Self::COLLAPSE_MS / 1000.0),
-            p,
-            1.0,
-            velocity,
-            now,
-            PROGRESS_TOL.0,
-            PROGRESS_TOL.1,
-        ));
+        self.motion.dock = None;
         self.motion.dock_collapsing = true;
         self.stage_transition = None;
         let mode = self.immersive_stage_mode(cx, self.viewport_width, self.viewport_height);
-        self.request_stage_to(self.source_stage_mode(), mode, now, cx);
+        self.request_stage_to_with_dock(
+            self.source_stage_mode(),
+            mode,
+            Some((p, velocity)),
+            now,
+            cx,
+        );
         // 收起期间不再展示顶部提示胶囊，让它随控件一起淡出。
         self.immersive_hint_at = None;
         self.ensure_ui_anim_ticker(cx);
@@ -588,6 +700,8 @@ impl ChordialApp {
         }
         self.immersive = false;
         self.sheet_drag = None;
+        self.sheet_drag_source = SheetDragSource::Other;
+        self.sheet_drag_woke_chrome = false;
         self.motion.dock = None;
         self.motion.dock_collapsing = false;
         self.motion.hint = None;
@@ -595,6 +709,8 @@ impl ChordialApp {
         self.force_portrait = false;
         self.stage_transition = None;
         self.stage_view_menu_open = false;
+        self.motion.view_menu = None;
+        self.queue_clear_confirm = false;
         self.stage_chrome_hidden = false;
         self.stage_chrome_at = Instant::now();
         self.motion.chrome = None;

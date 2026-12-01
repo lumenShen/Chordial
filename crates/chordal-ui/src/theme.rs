@@ -10,6 +10,53 @@
 
 use gpui::{App, Global, Hsla, SharedString};
 
+/// 程序内置的默认字体偏好（Linux 设计基准）。
+pub const DEFAULT_UI_FONT: &str = "Noto Sans CJK SC";
+pub const DEFAULT_MONO_FONT: &str = "Noto Sans Mono";
+
+/// 用户字体偏好；`None` 表示跟随程序默认。
+///
+/// 解析顺序：用户选择（且系统已安装）→ 程序默认 → 平台系统 UI 字体。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FontPreferences {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono: Option<String>,
+}
+
+impl FontPreferences {
+    pub fn is_empty(&self) -> bool {
+        self.ui.is_none() && self.mono.is_none()
+    }
+}
+
+/// 解析一个字体角色：用户选择优先，其次程序默认；两者都不可用时保留
+/// 默认名称，由 GPUI 的字体回退栈交给平台系统 UI 字体渲染。
+pub fn resolve_font_family(
+    user: Option<&str>,
+    default: &str,
+    installed: &[String],
+) -> SharedString {
+    if let Some(name) = user.map(str::trim).filter(|name| !name.is_empty()) {
+        if font_installed(installed, name) {
+            return SharedString::from(name.to_string());
+        }
+        tracing::warn!(
+            font = name,
+            fallback = default,
+            "configured font is not installed; falling back to the app default"
+        );
+    }
+    SharedString::from(default)
+}
+
+pub fn font_installed(installed: &[String], name: &str) -> bool {
+    installed
+        .iter()
+        .any(|family| family.eq_ignore_ascii_case(name))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -172,6 +219,13 @@ impl Theme {
         }
     }
 
+    /// 应用用户字体偏好：已安装的用户选择最优先，其次是程序默认字体。
+    /// 程序默认缺失时保留原名，由 GPUI 回退到 `.SystemUIFont`。
+    pub fn apply_font_preferences(&mut self, prefs: &FontPreferences, installed: &[String]) {
+        self.font_family = resolve_font_family(prefs.ui.as_deref(), DEFAULT_UI_FONT, installed);
+        self.font_mono = resolve_font_family(prefs.mono.as_deref(), DEFAULT_MONO_FONT, installed);
+    }
+
     pub fn get(cx: &App) -> &Theme {
         static FALLBACK: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
         cx.try_global::<Theme>()
@@ -253,5 +307,32 @@ mod tests {
     #[test]
     fn light_and_dark_differ() {
         assert_ne!(Theme::dark().bg, Theme::light().bg);
+    }
+
+    #[test]
+    fn user_font_wins_when_installed() {
+        let installed = vec!["Microsoft YaHei UI".to_string(), "Noto Sans SC".to_string()];
+        let prefs = FontPreferences {
+            ui: Some("noto sans sc".into()),
+            mono: Some("Microsoft YaHei UI".into()),
+        };
+        let mut theme = Theme::light();
+        theme.apply_font_preferences(&prefs, &installed);
+        assert_eq!(theme.font_family.as_ref(), "noto sans sc");
+        assert_eq!(theme.font_mono.as_ref(), "Microsoft YaHei UI");
+    }
+
+    #[test]
+    fn missing_user_font_falls_back_to_program_default() {
+        let installed = vec!["Microsoft YaHei UI".to_string()];
+        let prefs = FontPreferences {
+            ui: Some("No Such Font".into()),
+            mono: None,
+        };
+        let mut theme = Theme::dark();
+        theme.apply_font_preferences(&prefs, &installed);
+        // 程序默认名保留；渲染层再交给 .SystemUIFont 兜底。
+        assert_eq!(theme.font_family.as_ref(), DEFAULT_UI_FONT);
+        assert_eq!(theme.font_mono.as_ref(), DEFAULT_MONO_FONT);
     }
 }

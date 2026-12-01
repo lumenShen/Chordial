@@ -44,6 +44,7 @@ impl StageChromeVisual {
 pub enum StageChromeAnchor {
     TopRight,
     BottomCenter,
+    BottomRight,
 }
 
 impl StageChromeAnchor {
@@ -51,6 +52,7 @@ impl StageChromeAnchor {
         match self {
             Self::TopRight => bounds.top_right(),
             Self::BottomCenter => point(bounds.center().x, bounds.bottom()),
+            Self::BottomRight => bounds.bottom_right(),
         }
     }
 }

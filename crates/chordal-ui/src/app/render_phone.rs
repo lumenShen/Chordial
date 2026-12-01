@@ -557,13 +557,13 @@ impl ChordialApp {
                 d.child(self.render_track_menu(cx))
             })
             .children(Self::resize_handles());
-        if !background && self.stage_view_menu_open {
+        if !background && self.stage_view_menu_visible() {
             let bottom_rect =
                 stage_bottom_rect(width, height, false, stable_lyric_pad(width, height));
             let menu_right = (width - bottom_rect.x - bottom_rect.w).max(0.0);
             let menu_bottom = (height - bottom_rect.y + 8.0).max(0.0);
-            view = view
-                .child(
+            if self.stage_view_menu_open {
+                view = view.child(
                     div()
                         .id("phone-stage-view-scrim")
                         .absolute()
@@ -572,12 +572,12 @@ impl ChordialApp {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|app, _, _, cx| {
-                                app.stage_view_menu_open = false;
-                                cx.notify();
+                                app.set_stage_view_menu_open(false, cx);
                             }),
                         ),
-                )
-                .child(self.render_stage_view_menu(menu_right, menu_bottom, cx));
+                );
+            }
+            view = view.child(self.render_stage_view_menu(now, menu_right, menu_bottom, cx));
         }
         scope.finish(1);
         view.into_any_element()
@@ -694,148 +694,147 @@ impl ChordialApp {
             .unwrap_or(0.0);
         let suppress_click = self.phone_swipe_click_suppressed();
 
-        let sheet =
-            div()
-                .absolute()
-                .top(px(top))
-                .left(px(inset))
-                .right(px(inset))
-                .bottom(px(0.0))
-                .rounded_t(px(radius))
-                .overflow_hidden()
-                .shadow(vec![BoxShadow {
-                    inset: false,
-                    color: gpui::black().opacity(0.35 * (1.0 - p)),
-                    blur_radius: px(28.0),
-                    spread_radius: px(0.0),
-                    offset: point(px(0.0), px(-8.0)),
-                }])
-                .child(backdrop)
-                .child(self.render_phone_titlebar(true, false, cx))
-                // 标题栏不再整条注册窗口拖动，改由把手两侧的窄带承担；
-                // 这样把手、收起按钮和菜单都能收到真实点击。移动端没有
-                // 窗口拖动，这两条窄带不挂载，避免盖住标题栏的点击。
-                .when(!crate::MOBILE_SHELL, |d| {
-                    d.child(Self::window_drag_area(
+        let sheet = div()
+            .absolute()
+            .top(px(top))
+            .left(px(inset))
+            .right(px(inset))
+            .bottom(px(0.0))
+            .rounded_t(px(radius))
+            .overflow_hidden()
+            .shadow(vec![BoxShadow {
+                inset: false,
+                color: gpui::black().opacity(0.35 * (1.0 - p)),
+                blur_radius: px(28.0),
+                spread_radius: px(0.0),
+                offset: point(px(0.0), px(-8.0)),
+            }])
+            .child(backdrop)
+            .child(self.render_phone_titlebar(true, false, cx))
+            // 标题栏不再整条注册窗口拖动，改由把手两侧的窄带承担；
+            // 这样把手、收起按钮和菜单都能收到真实点击。移动端没有
+            // 窗口拖动，这两条窄带不挂载，避免盖住标题栏的点击。
+            .when(!crate::MOBILE_SHELL, |d| {
+                d.child(Self::window_drag_area(
+                    div()
+                        .id("phone-sheet-window-drag-right")
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px((sheet_width + 140.0) * 0.5 + 6.0))
+                        .right(px(44.0))
+                        .h(px(36.0))
+                        .cursor(CursorStyle::OpenHand),
+                ))
+                .children(((sheet_width - 140.0) * 0.5 > 116.0).then(|| {
+                    Self::window_drag_area(
                         div()
-                            .id("phone-sheet-window-drag-right")
+                            .id("phone-sheet-window-drag-left")
                             .absolute()
                             .top(px(0.0))
-                            .left(px((sheet_width + 140.0) * 0.5 + 6.0))
-                            .right(px(44.0))
+                            .left(px(104.0))
+                            .w(px((sheet_width - 140.0) * 0.5 - 108.0))
                             .h(px(36.0))
                             .cursor(CursorStyle::OpenHand),
+                    )
+                }))
+            })
+            // 收起播放页：把手之外再给一个明确的按钮，触屏/鼠标都能用。
+            .child(
+                div()
+                    .id("phone-sheet-collapse")
+                    .absolute()
+                    .left(px(66.0))
+                    .top(px(0.0))
+                    .size(px(44.0))
+                    .rounded(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .opacity(0.75)
+                    .hover(|s| s.bg(gpui::white().opacity(0.12)).opacity(1.0))
+                    .child(crate::icons::icon(
+                        crate::icons::Icon::ChevronDown,
+                        16.0,
+                        gpui::white(),
                     ))
-                    .children(((sheet_width - 140.0) * 0.5 > 116.0).then(|| {
-                        Self::window_drag_area(
-                            div()
-                                .id("phone-sheet-window-drag-left")
-                                .absolute()
-                                .top(px(0.0))
-                                .left(px(104.0))
-                                .w(px((sheet_width - 140.0) * 0.5 - 108.0))
-                                .h(px(36.0))
-                                .cursor(CursorStyle::OpenHand),
-                        )
-                    }))
-                })
-                // 收起播放页：把手之外再给一个明确的按钮，触屏/鼠标都能用。
-                .child(
-                    div()
-                        .id("phone-sheet-collapse")
-                        .absolute()
-                        .left(px(66.0))
-                        .top(px(0.0))
-                        .size(px(44.0))
-                        .rounded(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .opacity(0.75)
-                        .hover(|s| s.bg(gpui::white().opacity(0.12)).opacity(1.0))
-                        .child(crate::icons::icon(
-                            crate::icons::Icon::ChevronDown,
-                            16.0,
-                            gpui::white(),
-                        ))
-                        .on_click(cx.listener(|app, _, _, cx| app.close_phone_sheet(cx))),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left + swipe_offset))
-                        .top(px(content_top))
-                        .w(px(cover))
-                        .child(self.amll_player_column(
-                            cover, height, true, visual, false, false, window, cx,
-                        )),
-                )
-                .child(controls_group)
-                // 封面是手机播放页最自然的「打开歌词」入口；横向拖动则切换
-                // 封面 ⇄ 歌词（与参考视频的横滑一致）。
-                .child(
-                    div()
-                        .id("phone-cover-lyrics")
-                        .absolute()
-                        .left(px(left + swipe_offset))
-                        .top(px(content_top))
-                        .w(px(cover))
-                        .h(px(cover))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                                app.begin_phone_edge_swipe(
-                                    f32::from(event.position.x),
-                                    f32::from(event.position.y),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .on_mouse_up(
-                            gpui::MouseButton::Left,
-                            cx.listener(|app, _: &MouseUpEvent, _, cx| {
-                                if app.phone_edge_swipe.is_some() {
-                                    app.release_phone_edge_swipe(cx);
-                                }
-                            }),
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if suppress_click || app.phone_swipe_click_suppressed() {
-                                return;
+                    .on_click(cx.listener(|app, _, _, cx| app.close_phone_sheet(cx))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(left + swipe_offset))
+                    .top(px(content_top))
+                    .w(px(cover))
+                    .child(self.amll_player_column(
+                        now, cover, height, true, visual, false, false, window, cx,
+                    )),
+            )
+            .child(controls_group)
+            // 封面是手机播放页最自然的「打开歌词」入口；横向拖动则切换
+            // 封面 ⇄ 歌词（与参考视频的横滑一致）。
+            .child(
+                div()
+                    .id("phone-cover-lyrics")
+                    .absolute()
+                    .left(px(left + swipe_offset))
+                    .top(px(content_top))
+                    .w(px(cover))
+                    .h(px(cover))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                            app.begin_phone_edge_swipe(
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|app, _: &MouseUpEvent, _, cx| {
+                            if app.phone_edge_swipe.is_some() {
+                                app.release_phone_edge_swipe(cx);
                             }
-                            app.open_lyrics_immersive(cx);
-                        })),
-                )
-                // 顶部把手：只接管一条 140×36 的命中区，避免和红绿灯、
-                // Windows 原生窗口拖动区打架。
-                .child(
-                    div()
-                        .id("phone-sheet-handle")
-                        .absolute()
-                        .top(px(2.0))
-                        .left(px((sheet_width - 140.0) * 0.5))
-                        .w(px(140.0))
-                        .h(px(36.0))
-                        .flex()
-                        .justify_center()
-                        .cursor(CursorStyle::OpenHand)
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                                app.begin_phone_sheet_drag(f32::from(event.position.y), cx);
-                            }),
-                        )
-                        .on_mouse_up(
-                            gpui::MouseButton::Left,
-                            cx.listener(|app, _: &MouseUpEvent, _, cx| {
-                                if app.phone_sheet.is_some() {
-                                    app.release_phone_sheet_drag(cx);
-                                }
-                            }),
-                        ),
-                );
+                        }),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if suppress_click || app.phone_swipe_click_suppressed() {
+                            return;
+                        }
+                        app.open_lyrics_immersive(cx);
+                    })),
+            )
+            // 顶部把手：只接管一条 140×36 的命中区，避免和红绿灯、
+            // Windows 原生窗口拖动区打架。
+            .child(
+                div()
+                    .id("phone-sheet-handle")
+                    .absolute()
+                    .top(px(2.0))
+                    .left(px((sheet_width - 140.0) * 0.5))
+                    .w(px(140.0))
+                    .h(px(36.0))
+                    .flex()
+                    .justify_center()
+                    .cursor(CursorStyle::OpenHand)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                            app.begin_phone_sheet_drag(f32::from(event.position.y), cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|app, _: &MouseUpEvent, _, cx| {
+                            if app.phone_sheet.is_some() {
+                                app.release_phone_sheet_drag(cx);
+                            }
+                        }),
+                    ),
+            );
 
         if split {
             let safe = crate::responsive::SafeArea::current();
