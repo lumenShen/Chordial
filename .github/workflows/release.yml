@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的已存在标签（例如 v2.0.1）"
+        description: "要发布的已存在标签（例如 v2.1.0）"
         required: true
         type: string
 
@@ -63,6 +63,10 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
   android:
+    # gpui-kit 迁移后 gpui-pre 0.3.14 尚未提供 Android 平台层（JNI/Blade/
+    # IME/safe-area），android job 必然失败。默认跳过，保证桌面发布可用；
+    # 平台层移植完成后在仓库 Variables 中设置 RELEASE_ANDROID=true 恢复。
+    if: ${{ vars.RELEASE_ANDROID == 'true' }}
     needs: prepare
     runs-on: ubuntu-24.04
     env:
@@ -227,7 +231,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [prepare, android, windows, linux]
+    needs: [prepare, windows, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
