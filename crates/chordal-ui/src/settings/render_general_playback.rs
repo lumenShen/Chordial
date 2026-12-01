@@ -306,7 +306,11 @@ impl SettingsView {
             .px(px(10.0))
             .rounded(px(7.0))
             .border_1()
-            .border_color(if open { theme.border_strong } else { theme.border })
+            .border_color(if open {
+                theme.border_strong
+            } else {
+                theme.border
+            })
             .bg(theme.elevated)
             .flex()
             .items_center()
@@ -408,11 +412,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(5.0))
-            .child(
-                div()
-                    .px(px(1.0))
-                    .child(self.font_filter_view.clone()),
-            )
+            .child(div().px(px(1.0)).child(self.font_filter_view.clone()))
             .child(list)
             .into_any_element()
     }

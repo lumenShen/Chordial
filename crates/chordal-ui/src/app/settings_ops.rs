@@ -530,18 +530,12 @@ impl ChordialApp {
         let theme = Theme::get(cx).clone();
         // 手机播放页把歌词视图当背景，使用沉浸样式；其余按当前是否沉浸选择。
         let style = match self.phone_backdrop {
-            PhoneBackdrop::Player | PhoneBackdrop::Split => immersive_lyric_style(
-                &theme,
-                self.viewport_width,
-                self.viewport_height,
-                value,
-            ),
-            PhoneBackdrop::Off if self.immersive => immersive_lyric_style(
-                &theme,
-                self.viewport_width,
-                self.viewport_height,
-                value,
-            ),
+            PhoneBackdrop::Player | PhoneBackdrop::Split => {
+                immersive_lyric_style(&theme, self.viewport_width, self.viewport_height, value)
+            }
+            PhoneBackdrop::Off if self.immersive => {
+                immersive_lyric_style(&theme, self.viewport_width, self.viewport_height, value)
+            }
             PhoneBackdrop::Off => compact_lyric_style(&theme, value),
         };
         self.lyric_view

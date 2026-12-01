@@ -54,8 +54,8 @@ use crate::layout_morph::{
     DOCK_PLAY_BTN, DOCK_TIMELINE_H, DOCK_TITLE_SIZE, DOCK_TRACK_PAD_X, DOCK_TRANSPORT_BTN,
     DOCK_TRANSPORT_GAP, DOCK_TRANSPORT_PAD_X, DOCK_UPPER_GAP, INFO_ACTION_GAP, INFO_LINE_RATIO,
     STAGE_PROGRESS_H, STAGE_VOLUME_H, StageGeometry, StageMode, StageRect, amll_info_height,
-    dock_rect, immersive_lyric_font_size, info_action_side,
-    info_text_width, stable_lyric_pad, stage_bottom_rect, stage_button_size, stage_volume_visible,
+    dock_rect, immersive_lyric_font_size, info_action_side, info_text_width, stable_lyric_pad,
+    stage_bottom_rect, stage_button_size, stage_volume_visible,
 };
 use crate::lyrics::{cover_url, decode_data_url_image, fetch_cover_blocking, to_amll_lyrics};
 use crate::main_state::Globals;
@@ -603,12 +603,8 @@ impl Render for ChordialApp {
             // 每帧重算沉浸样式；视图内部按完整样式去重，只有字号/字重/行高
             // 真正变化时才重排。不能只比较字号：窗口高度恰好让沉浸字号落在
             // 44px 附近时，面板样式（MEDIUM 44 / 行高 1.35）会被误认为已应用。
-            let style = immersive_lyric_style(
-                Theme::get(cx),
-                width,
-                height,
-                self.lyric_sweep_fade_em,
-            );
+            let style =
+                immersive_lyric_style(Theme::get(cx), width, height, self.lyric_sweep_fade_em);
             // 竖屏歌词的底部控件遮罩用 CSS mask-image 语义：只淡化歌词字形，
             // 不叠黑层。进度条在闲置态也保留，因此遮罩不随 chrome 归零，
             // 否则歌词会直接压到进度条上。

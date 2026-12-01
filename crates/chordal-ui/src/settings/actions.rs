@@ -217,8 +217,8 @@ impl SettingsView {
             InputView::new(font_filter_state.clone(), cx)
                 .with_id("settings-font-filter")
                 .on_submit(move |text, window, cx| {
-                    let _ =
-                        weak_filter.update(cx, |view, cx| view.commit_font_filter(text, window, cx));
+                    let _ = weak_filter
+                        .update(cx, |view, cx| view.commit_font_filter(text, window, cx));
                 })
         });
         // 输入即筛选：InputState 变更后刷新设置页；同时把列表滚回顶部。

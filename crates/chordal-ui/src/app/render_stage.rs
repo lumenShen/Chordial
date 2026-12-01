@@ -41,7 +41,8 @@ pub(super) fn compact_lyric_text_opacity(
     to_opacity: f32,
 ) -> f32 {
     if let Some(transition) = transition {
-        let from_lyrics = transition.from_layout == immersive_layout::ImmersiveLayout::CompactLyrics
+        let from_lyrics = transition.from_layout
+            == immersive_layout::ImmersiveLayout::CompactLyrics
             || (transition.from_layout == immersive_layout::ImmersiveLayout::WideSplit
                 && transition.from == StageView::Lyrics);
         let to_lyrics = transition.to_layout == immersive_layout::ImmersiveLayout::CompactLyrics;
@@ -167,8 +168,10 @@ fn compact_art_controls_layout_in(
     let bottom_rect = crate::layout_morph::stage_bottom_rect_in(width, height, false, 0.0, safe);
     // 极矮窄窗封面可能被压缩到 260px 以下；控件列保底 260px（不超过内容区）避免按钮与底栏挤成一团。
     let controls_w = cover.max(260.0_f32.min((content_w - 24.0).max(cover)));
-    let controls_x = (left + (cover - controls_w) * 0.5)
-        .clamp(safe.left + 12.0, (width - safe.right - controls_w).max(safe.left));
+    let controls_x = (left + (cover - controls_w) * 0.5).clamp(
+        safe.left + 12.0,
+        (width - safe.right - controls_w).max(safe.left),
+    );
     let art_bottom = StageRect {
         x: controls_x,
         y: bottom_rect.y,
@@ -1140,11 +1143,7 @@ impl ChordialApp {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                    app.begin_sheet_drag(
-                        f32::from(event.position.y),
-                        SheetDragSource::Pill,
-                        cx,
-                    );
+                    app.begin_sheet_drag(f32::from(event.position.y), SheetDragSource::Pill, cx);
                 }),
             )
             .child(self.amll_pill(
@@ -1345,15 +1344,16 @@ impl ChordialApp {
             compact_lyric_text_opacity(
                 layout,
                 transition.as_ref(),
-                transition_frames.map(|(_, from_o, _, _)| from_o).unwrap_or(0.0),
+                transition_frames
+                    .map(|(_, from_o, _, _)| from_o)
+                    .unwrap_or(0.0),
                 transition_frames.map(|(_, _, _, to_o)| to_o).unwrap_or(0.0),
             )
         };
         let lyrics_visible_now = lyric_text_opacity > 0.001;
-        let lyrics_interactive =
-            layout == immersive_layout::ImmersiveLayout::CompactLyrics
-                && transition.is_none()
-                && !self.eq_open;
+        let lyrics_interactive = layout == immersive_layout::ImmersiveLayout::CompactLyrics
+            && transition.is_none()
+            && !self.eq_open;
         // 竖屏歌词把当前行放进小封面顶栏与底部控件之间，而不是整窗 42%。
         // 这个位置只由窗口尺寸决定；闲置只淡出底部控件组，不改容器/行高/
         // 字号，也不改这里的值，歌词不会因此重新整形或跳动。
@@ -1589,13 +1589,13 @@ impl ChordialApp {
                             .child(exiting),
                     );
                 }
-                let entering_opacity = if tr.to_layout == immersive_layout::ImmersiveLayout::CompactArt
-                {
-                    // 封面主视图由 StageSpring 连续承接播放列位置，控件直接保持可见平滑滑入居中。
-                    1.0
-                } else {
-                    to_o
-                };
+                let entering_opacity =
+                    if tr.to_layout == immersive_layout::ImmersiveLayout::CompactArt {
+                        // 封面主视图由 StageSpring 连续承接播放列位置，控件直接保持可见平滑滑入居中。
+                        1.0
+                    } else {
+                        to_o
+                    };
                 let entering_y = if tr.to_layout == immersive_layout::ImmersiveLayout::CompactArt {
                     0.0
                 } else {
@@ -2050,9 +2050,11 @@ impl ChordialApp {
                     .child(content);
                 // 队列与音频详情页不参与闲置隐藏，底栏保持清晰可见。
                 let panel_visual = StageChromeVisual::from_progress(1.0);
-                root = root
-                    .child(panel)
-                    .child(stage_chrome_bottom_group(bottom_rect, panel_visual, bottom_row));
+                root = root.child(panel).child(stage_chrome_bottom_group(
+                    bottom_rect,
+                    panel_visual,
+                    bottom_row,
+                ));
             }
         }
         root.into_any_element()
@@ -2688,7 +2690,11 @@ mod stage_controls_tests {
         let cover = crate::layout_morph::compact_cover_size_in(w, h, safe);
         let left = (w - cover) * 0.5;
         let layout = compact_art_controls_layout_in(w, h, left, cover, safe);
-        assert!(layout.bottom_row.w >= 260.0, "bottom_row.w={}", layout.bottom_row.w);
+        assert!(
+            layout.bottom_row.w >= 260.0,
+            "bottom_row.w={}",
+            layout.bottom_row.w
+        );
         assert!(layout.bottom_row.x >= 0.0);
         assert!(layout.bottom_row.x + layout.bottom_row.w <= w + 0.01);
     }

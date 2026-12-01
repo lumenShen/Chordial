@@ -1004,8 +1004,7 @@ mod tests {
         let (w, h) = (400.0, 800.0);
         let art = immersive_geometry(StageMode::CompactArt, w, h);
         let lyrics = immersive_geometry(StageMode::CompactLyrics, w, h);
-        let (left, header_top, _content_w, cover_side, _info_w) =
-            compact_lyrics_header_rect(w, h);
+        let (left, header_top, _content_w, cover_side, _info_w) = compact_lyrics_header_rect(w, h);
 
         assert!(lyrics.is_valid());
         assert!(lyrics.cover.w < art.cover.w);

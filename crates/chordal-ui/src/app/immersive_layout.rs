@@ -369,10 +369,7 @@ mod tests {
     #[test]
     fn cross_layout_transitions_use_layout_morph_and_mirror_opacities() {
         assert_eq!(
-            ContentTransitionKind::between(
-                ImmersiveLayout::WideSplit,
-                ImmersiveLayout::CompactArt
-            ),
+            ContentTransitionKind::between(ImmersiveLayout::WideSplit, ImmersiveLayout::CompactArt),
             ContentTransitionKind::LayoutMorph
         );
         assert_eq!(
