@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-android"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chordal-ui",
  "gpui-kit",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-cache"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chordal-core",
  "dirs 6.0.0",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-local"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "chordal-core",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-netease"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "chordal-cache",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-player"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chordal-core",
  "libc",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "chordal-ui"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chordal-cache",
@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "chordial-amll-gpui"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chordal-core",
  "gpui-kit",
