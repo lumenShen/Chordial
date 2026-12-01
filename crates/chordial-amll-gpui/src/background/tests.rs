@@ -790,9 +790,16 @@ fn upscale_cost_stays_bounded() {
     let per_frame = start.elapsed().as_secs_f64() * 1e6 / 20.0;
     // debug 构建未开优化，这里只做 O(n²) 退化护栏，不作为真机帧率承诺；
     // 真机耗时用 scale_probe / perf 浮窗测量。
+    // CI 共享 runner 的 CPU 配额远低于开发机（实测可达 60ms+），
+    // 同一护栏在 CI 上放宽一个数量级，只拦截真正的复杂度退化。
+    let budget_us = if std::env::var_os("CI").is_some() {
+        200_000.0
+    } else {
+        50_000.0
+    };
     assert!(
-        per_frame < 50_000.0,
-        "large-divisor background too slow: {per_frame:.0}us/frame"
+        per_frame < budget_us,
+        "large-divisor background too slow: {per_frame:.0}us/frame (budget {budget_us:.0}us)"
     );
     assert!(renderer.debug_upscale() > 1.0);
 }
