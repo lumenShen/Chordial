@@ -19,7 +19,8 @@ jobs:
           sudo apt-get install -y \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config
+            libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config \
+            libfontconfig-dev
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check

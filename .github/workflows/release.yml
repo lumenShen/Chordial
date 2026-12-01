@@ -210,7 +210,8 @@ jobs:
           sudo apt-get install -y \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config
+            libx11-xcb-dev libwayland-dev libvulkan-dev pkg-config \
+            libfontconfig-dev
       - name: Build Linux x86_64
         run: cargo build --locked --release -p chordal-ui --bin chordial
       - name: Package portable tarball
