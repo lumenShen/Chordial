@@ -8,8 +8,8 @@ mod icons;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    App, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px,
+    size,
 };
 
 use icons::{Icon, IconMotion, icon_motion};

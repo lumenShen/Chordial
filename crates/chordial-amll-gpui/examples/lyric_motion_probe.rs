@@ -10,8 +10,8 @@ use chordial_amll_gpui::text::LyricTextStyle;
 use chordial_amll_gpui::{LyricPlayerConfig, parse_eslrc};
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    App, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px,
+    size,
 };
 
 const LYRICS: &str = "\

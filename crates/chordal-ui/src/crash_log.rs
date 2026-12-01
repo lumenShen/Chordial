@@ -41,7 +41,8 @@ mod time_util;
 
 use panic_hook::*;
 use report::*;
-use time_util::*;
+#[cfg(windows)]
+use time_util::utc_timestamp;
 
 /// 单个日志文件的滚动阈值。当前文件 + 上一份最多约 16 MiB。
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;

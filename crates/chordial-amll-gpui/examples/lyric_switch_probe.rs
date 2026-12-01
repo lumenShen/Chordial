@@ -15,8 +15,7 @@ use chordial_amll_gpui::model::LyricLine;
 use chordial_amll_gpui::render::{LyricPlayerView, PlaybackClock};
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px,
+    App, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px,
 };
 
 struct FixedClock;

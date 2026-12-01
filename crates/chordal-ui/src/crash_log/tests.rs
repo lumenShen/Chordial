@@ -1,5 +1,6 @@
 //! 崩溃日志测试（由 crash_log.rs 拆分，行为不变）。
 
+use super::time_util::format_utc;
 use super::*;
 
 fn test_dir(tag: &str) -> PathBuf {

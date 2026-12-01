@@ -742,7 +742,7 @@ impl ChordialApp {
         &self,
         pal: &EqPalette,
         height: f32,
-        mouse: gpui::Point<gpui::Pixels>,
+        _mouse: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let weak = cx.entity().downgrade();
