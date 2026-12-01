@@ -19,7 +19,7 @@ Kotlin 只负责窗口、Surface 生命周期、输入与帧节拍；UI、业务
 
 | 组件 | 版本 / 说明 |
 | --- | --- |
-| Rust | 1.92+，并安装 android target |
+| Rust | 1.96+，并安装 android target |
 | cargo-ndk | 4.x（`cargo install cargo-ndk`） |
 | JDK | **17–21**（AGP 8.13 不支持 JDK 25；脚本会自动回退到 Android Studio JBR） |
 | Android SDK | platform `android-36`（`compileSdk = 36`） |

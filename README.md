@@ -226,7 +226,7 @@ query ──┬──> source A (timeout 6s) ──┐
 
 ## 环境要求
 
-- Rust ≥ 1.92（edition 2024）
+- Rust ≥ 1.96（edition 2024）
 - Linux：`libxcb.so.1`、`libxkbcommon.so.0`、`libxkbcommon-x11.so.0` 运行时库
   （无需 -devel 包；`.cargo/config.toml` 通过 `-L native` 指向无版本符号链接）
 - Windows：WebView2 运行时（Win10/11 自带）；音频走原生 **WASAPI** 共享模式，
